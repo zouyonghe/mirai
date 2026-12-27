@@ -34,7 +34,10 @@ fn warmup_does_not_report_a_hook_event() {
 
     assert_eq!(output.status.code(), Some(0));
     listener.set_nonblocking(true).unwrap();
-    assert!(listener.accept().is_err(), "warmup sent an event to the server");
+    assert!(
+        listener.accept().is_err(),
+        "warmup sent an event to the server"
+    );
 }
 
 #[test]
@@ -47,7 +50,10 @@ fn exits_silently_even_when_the_hook_writer_never_closes_stdin() {
 fn warm_hook_latency_stays_below_100_ms() {
     let mut samples = std::array::from_fn::<_, 20, _>(|_| measure_hook(true));
     samples.sort_unstable();
-    eprintln!("SessionStart warmup: n=20 p95={:?} max={:?}", samples[18], samples[19]);
+    eprintln!(
+        "SessionStart warmup: n=20 p95={:?} max={:?}",
+        samples[18], samples[19]
+    );
     assert!(samples[18] <= Duration::from_millis(100));
 }
 
