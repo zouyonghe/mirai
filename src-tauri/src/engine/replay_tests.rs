@@ -45,6 +45,57 @@ fn hook_startup_does_not_report_live_before_confirmation() {
 }
 
 #[test]
+fn manual_binding_overrides_uncertain_live_tui_association() {
+    let mut engine = StateEngine::new();
+    for (pid, window_ref) in [(100, warp_l1()), (200, WindowRef::default())] {
+        engine.apply(NormalizedEvent::ProcessHeartbeat {
+            agent_type: AgentType::OpenCode,
+            role: ProcessRole::TuiClient,
+            pid,
+            started_at: pid as u64,
+            cwd: None,
+            git_branch: None,
+            window_ref,
+            seen_at: 10,
+        });
+    }
+    engine.apply(NormalizedEvent::SessionStateChanged {
+        agent_type: AgentType::OpenCode,
+        session_id: "manual-focus".into(),
+        status: ExecutionStatus::Running,
+        source: SignalSource::ServerSse,
+        confidence: Confidence::High,
+        event_id: None,
+        conn_gen: Some(1),
+        source_seq: Some(1),
+        event_at: 11,
+        received_at: 11,
+        title: Some("Manual focus".into()),
+        tool_name: None,
+        cwd: Some("/tmp/mirai".into()),
+        git_branch: None,
+        pid: None,
+        started_at: None,
+        server_id: Some("srv_1".into()),
+        window_ref: None,
+        hook_connected: true,
+    });
+
+    let unbound = engine.snapshot(12);
+    assert_eq!(unbound.sessions[0].window_ref.level, FocusLevel::None);
+
+    engine.set_manual_window_binding("opencode:manual-focus", iterm_l1(), 13);
+
+    let bound = engine.snapshot(14);
+    assert_eq!(bound.sessions[0].window_ref.level, FocusLevel::L1);
+    assert_eq!(
+        bound.sessions[0].window_ref.app_name.as_deref(),
+        Some("iTerm2")
+    );
+    assert!(!bound.sessions[0].window_ref.ambiguous);
+}
+
+#[test]
 fn claude_tool_completion_and_session_end_clear_stale_approval_state() {
     let mut engine = StateEngine::new();
     engine.apply(NormalizedEvent::ApprovalAsked {
