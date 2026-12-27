@@ -74,4 +74,6 @@ cargo test --workspace --locked --manifest-path src-tauri/Cargo.toml
 pnpm tauri build --debug --bundles app
 ```
 
+To measure CPU, RSS, and file descriptors on macOS, run `python3 scripts/stability_probe.py --help`. See the [stability guide](docs/STABILITY.md) (Chinese) for the 8-hour run and WebView accounting.
+
 When reporting a problem, include your macOS and agent versions, steps to reproduce it, and what you saw in Mirai and the terminal. Redact private project names, paths, and command arguments from screenshots.

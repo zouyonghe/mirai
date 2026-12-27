@@ -74,4 +74,6 @@ cargo test --workspace --locked --manifest-path src-tauri/Cargo.toml
 pnpm tauri build --debug --bundles app
 ```
 
+长时自用测试可使用 `python3 scripts/stability_probe.py --help` 查看参数。参见[资源采样指南](docs/STABILITY.md)，了解 8 小时采样、WebView 进程归属和报告解读。
+
 反馈问题时，请附上 macOS 和 Agent 版本、复现步骤、面板状态及终端实际状态。分享截图前请遮住私有项目名、路径和命令参数。
