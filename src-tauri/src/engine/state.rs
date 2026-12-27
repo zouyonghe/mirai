@@ -15,8 +15,8 @@ pub struct StateEngine {
     sessions: HashMap<String, LogicalSession>,
     window_bindings: HashMap<String, WindowBinding>,
     adapters: HashMap<AgentType, AdapterStatus>,
-    /// Tracks highest accepted connection generation per (AgentType, server_id) for P0-1 & P0-3
-    conn_generations: HashMap<(AgentType, String), u64>,
+    // The adapter increments its generation across restarts, even when the server ID changes.
+    conn_generations: HashMap<AgentType, (u64, String)>,
     activity_history: VecDeque<ActivityPoint>,
     last_activity_bucket: u64,
 }
@@ -810,7 +810,15 @@ impl StateEngine {
                     sess.flags.needs_resync = !approvals_authoritative;
                     sess.flags.hook_connected = true;
 
-                    if s_item.updated_at >= sess.last_state_at
+                    // OpenCode's active list is sampled now, but the session's last edit
+                    // may predate a start/stop that happened while disconnected.
+                    let fresh_activity = agent_type == AgentType::OpenCode
+                        && approvals_authoritative
+                        && synced_at >= sess.last_state_at
+                        && (sess.execution_status == ExecutionStatus::Running
+                            || s_item.execution_status == ExecutionStatus::Running);
+                    if fresh_activity
+                        || s_item.updated_at >= sess.last_state_at
                         || sess.execution_status == ExecutionStatus::Unknown
                     {
                         sess.execution_status = s_item.execution_status;
@@ -841,8 +849,13 @@ impl StateEngine {
                     .sessions
                     .iter()
                     .filter(|(_, s)| {
+                        // One OpenCode service owns the full pending list. A replacement
+                        // can omit old sessions from both the active and recent lists.
                         s.agent_type == agent_type
-                            && s.server_id.as_deref() == Some(server_id.as_str())
+                            && (s.server_id.as_deref() == Some(server_id.as_str())
+                                || (agent_type == AgentType::OpenCode
+                                    && approvals_authoritative
+                                    && s.server_id.is_some()))
                     })
                     .map(|(k, _)| k.clone())
                     .collect();
@@ -1198,17 +1211,13 @@ impl StateEngine {
         let (Some(sid), Some(cg)) = (server_id, conn_gen) else {
             return true;
         };
-        let key = (agent_type, sid.to_string());
-        if let Some(&current) = self.conn_generations.get(&key) {
-            if cg < current {
-                return false;
+        if let Some((current, server)) = self.conn_generations.get(&agent_type) {
+            if cg <= *current {
+                return cg == *current && server == sid;
             }
-            if cg > current {
-                self.conn_generations.insert(key, cg);
-            }
-        } else {
-            self.conn_generations.insert(key, cg);
         }
+        self.conn_generations
+            .insert(agent_type, (cg, sid.to_owned()));
         true
     }
 
@@ -1224,8 +1233,8 @@ impl StateEngine {
         enforce_timestamp_fallback: bool,
     ) -> bool {
         let cursor_key = match server_id {
-            Some(sid) => format!("{:?}:{}", source, sid),
-            None => format!("{:?}", source),
+            Some(sid) if sess.agent_type != AgentType::OpenCode => format!("{:?}:{}", source, sid),
+            _ => format!("{:?}", source),
         };
 
         // 1. Check (conn_gen, seq) FIRST — before touching seen_event_ids!

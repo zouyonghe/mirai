@@ -225,6 +225,43 @@ fn session_metadata_update_does_not_change_live_state_or_approval() {
 }
 
 #[test]
+fn opencode_rejects_late_snapshot_and_metadata_after_server_id_changes() {
+    let mut engine = StateEngine::new();
+    let snapshot = |id: &str, generation, updated_at| NormalizedEvent::AuthoritativeSnapshot {
+        agent_type: AgentType::OpenCode,
+        server_id: id.into(),
+        conn_gen: generation,
+        synced_at: updated_at,
+        approvals_authoritative: true,
+        sessions: vec![SnapshotSessionItem {
+            session_id: "same".into(),
+            title: Some(id.into()),
+            cwd: None,
+            git_branch: None,
+            execution_status: ExecutionStatus::Running,
+            updated_at,
+        }],
+        approvals: vec![],
+        buffered_events: vec![],
+    };
+    engine.apply(snapshot("old", 1, 10));
+    engine.apply(snapshot("new", 2, 20));
+    engine.apply(NormalizedEvent::SessionMetadataUpdated {
+        agent_type: AgentType::OpenCode,
+        session_id: "same".into(),
+        title: None,
+        cwd: Some("/stale".into()),
+        git_branch: None,
+        conn_gen: Some(1),
+        server_id: Some("old".into()),
+    });
+    engine.apply(snapshot("old", 1, 30));
+    let current = engine.snapshot(31);
+    assert_eq!(current.sessions[0].title.as_deref(), Some("new"));
+    assert_eq!(current.sessions[0].cwd, None);
+}
+
+#[test]
 fn opencode_idle_completes_only_a_previously_running_session() {
     let mut engine = StateEngine::new();
     let event = |status, session_id: &str, event_at| NormalizedEvent::SessionStateChanged {

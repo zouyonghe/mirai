@@ -760,6 +760,9 @@ fn parse_opencode_sse(
 }
 
 #[cfg(test)]
+mod restart_tests;
+
+#[cfg(test)]
 mod metadata_tests {
     use super::{
         fetch_authoritative_snapshot, is_server_connected, parse_opencode_sse,
