@@ -16,6 +16,7 @@ use crate::probes::process::{now_millis, ProcessProbe};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{
@@ -503,6 +504,19 @@ pub fn run() {
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            // Page in the helper before the first approval hook can need it.
+            // This is deliberately fire-and-forget; Agent startup is never blocked.
+            if let Ok(ping_bin) = crate::adapters::claude_hooks::resolve_mirai_ping_bin() {
+                let _ = std::thread::Builder::new().spawn(move || {
+                    let _ = Command::new(ping_bin)
+                        .arg("--warmup")
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                });
+            }
 
             let zh_boot = is_zh(&settings.lock().unwrap());
             let toggle_label = if zh_boot {
