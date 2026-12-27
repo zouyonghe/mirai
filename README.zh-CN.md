@@ -40,6 +40,19 @@ pnpm tauri dev
 | --- | --- | --- |
 | OpenCode | 启动本地服务，Mirai 自动读取 `~/.local/state/opencode/service.json`，以只读方式连接 | 会话状态、待审批请求和连接状态 |
 | Claude Code | 开启「自动监测」即可发现进程；要接收事件，按下方步骤安装 Hook | 未安装时仅显示进程；接入后可接收工具调用和审批事件 |
+| Pi | 启用自动监测，可选加载下方扩展 | 进程发现；扩展提供运行、空闲和退出状态 |
+| Codex CLI、Gemini CLI、GitHub Copilot CLI、Kiro CLI、Cursor Agent | 启用自动监测 | 仅进程发现，不推断审批 |
+| [Herdr](https://github.com/herdrdev/herdr) / Herdr Core | 作为宿主识别，无须配置 | Herdr.app 可手动绑定，独立 Core 不猜测窗口，不额外计为会话 |
+
+### Pi 状态扩展（可选）
+
+先启动 Mirai，在仓库根目录执行以下命令。若从其他项目启动，请换成扩展文件的绝对路径。
+
+~~~sh
+pi -e "$PWD/integrations/pi/mirai.js"
+~~~
+
+不加 `-e` 重启 Pi 即可停用。扩展不发送提示词或工具参数，也不代替审批。见[平台支持和验证范围](docs/AGENT_ADAPTERS.md)。
 
 ### 安装 Claude Code Hook
 

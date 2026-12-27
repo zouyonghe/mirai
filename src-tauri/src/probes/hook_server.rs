@@ -80,6 +80,9 @@ async fn handle_hook(
     }
 
     let now = now_millis();
+    if env.agent == "pi" {
+        return handle_pi(&state, env, now);
+    }
     let agent_type = match env.agent.as_str() {
         "claude_code" | "claude" => AgentType::ClaudeCode,
         "opencode" => AgentType::OpenCode,
@@ -91,9 +94,7 @@ async fn handle_hook(
     let (pid_opt, started_at_opt, window_ref_opt) = if let Ok(mut guard) = state.proc_lookup.lock()
     {
         let found = if agent_type == AgentType::ClaudeCode {
-            guard
-                .lookup_hook_pid_info(&env.ancestor_pids)
-                .map(|(pid, started_at, window_ref)| (pid, started_at, window_ref))
+            guard.lookup_hook_pid_info(&env.ancestor_pids)
         } else if env.ppid > 1 {
             guard
                 .lookup_pid_info(env.ppid)
@@ -286,6 +287,59 @@ async fn handle_hook(
     StatusCode::OK
 }
 
+// Pi's final settlement includes aborted turns. It means idle, not necessarily success.
+fn handle_pi(state: &HookServerState, env: HookEnvelope, now: u64) -> StatusCode {
+    let status = match env.event.as_str() {
+        "session_start" | "agent_settled" => ExecutionStatus::Idle,
+        "agent_start" => ExecutionStatus::Running,
+        "session_shutdown" => ExecutionStatus::Exited,
+        _ => return StatusCode::BAD_REQUEST,
+    };
+    let Some(id) = env
+        .payload
+        .get("session_id")
+        .and_then(|v| v.as_str())
+        .filter(|id| !id.trim().is_empty() && id.len() <= 256)
+    else {
+        return StatusCode::BAD_REQUEST;
+    };
+    let process = if env.ppid > 1 {
+        state
+            .proc_lookup
+            .lock()
+            .ok()
+            .and_then(|mut probe| probe.lookup_pi(env.ppid))
+    } else {
+        None
+    };
+    let (pid, started_at, window_ref) = match process {
+        Some((pid, start, host)) => (Some(pid), Some(start), Some(host)),
+        None => (None, None, None),
+    };
+    let _ = state.tx.send(NormalizedEvent::SessionStateChanged {
+        agent_type: AgentType::Pi,
+        session_id: id.to_owned(),
+        status,
+        source: SignalSource::Plugin,
+        confidence: Confidence::High,
+        event_id: None,
+        conn_gen: None,
+        source_seq: None,
+        event_at: env.timestamp_ms,
+        received_at: now,
+        title: None,
+        tool_name: None,
+        git_branch: env.cwd.as_deref().and_then(read_git_branch),
+        cwd: env.cwd,
+        pid,
+        started_at,
+        server_id: None,
+        window_ref,
+        hook_connected: true,
+    });
+    StatusCode::OK
+}
+
 fn generate_token() -> String {
     let mut bytes = [0u8; 24];
     rand::rng().fill_bytes(&mut bytes);
@@ -327,6 +381,52 @@ fn write_runtime_file(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pi_lifecycle_is_not_claude_approval_traffic() {
+        use crate::engine::state::StateEngine;
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let state = HookServerState {
+            token: "test".into(),
+            tx,
+            proc_lookup: Arc::new(Mutex::new(ProcessProbe::new())),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Mirai-Token", "test".parse().unwrap());
+        let mut engine = StateEngine::new();
+        for (i, (event, status)) in [
+            ("session_start", ExecutionStatus::Idle),
+            ("agent_start", ExecutionStatus::Running),
+            ("agent_settled", ExecutionStatus::Idle),
+            ("session_shutdown", ExecutionStatus::Exited),
+            ("PermissionRequest", ExecutionStatus::Unknown),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let env = HookEnvelope {
+                agent: "pi".into(),
+                event: event.into(),
+                ppid: 1,
+                ancestor_pids: vec![],
+                cwd: None,
+                timestamp_ms: i as u64 + 1,
+                payload: serde_json::json!({"session_id":"pi-session"}),
+            };
+            let response = handle_hook(State(state.clone()), headers.clone(), Json(env)).await;
+            if event == "PermissionRequest" {
+                assert_eq!(response, StatusCode::BAD_REQUEST);
+                assert!(rx.try_recv().is_err());
+                continue;
+            }
+            assert_eq!(response, StatusCode::OK);
+            assert!(engine.apply(rx.try_recv().unwrap()).is_empty());
+            let snap = engine.snapshot(10);
+            assert_eq!(snap.total_sessions, 1);
+            assert_eq!(snap.sessions[0].key, "pi:pi-session");
+            assert_eq!(snap.sessions[0].execution_status, status);
+        }
+    }
 
     #[tokio::test]
     async fn session_end_hook_emits_exited_state() {

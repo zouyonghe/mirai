@@ -1,6 +1,6 @@
 # Mirai Agent 适配路线图
 
-**状态：计划，不代表已实现或已验证。** 本文列出核心 v0.1-dogfood 收尾后的扩展工作。Pi、Kiro、HERDR、Codex CLI、Gemini CLI 均不因出现在清单中而自动获得“完整支持”声明。
+**状态：部分接入。** 进程发现、会话状态、审批和宿主切回分别验收。只识别出进程时，Mirai 不推测工具是否正在运行或需要审批。
 
 ## 目标
 
@@ -22,13 +22,38 @@
 
 | 软件 | 当前代码状态 | 下一步要查证的本地信号 | 计划等级 |
 |---|---|---|---|
-| **HERDR / Herdr Core** | 尚无专用适配器。当前本机观察到 OpenCode 进程可由 Herdr Core 启动，但其宿主关联未被现有进程探测识别；这不是 Herdr 适配已完成的证据 | 核实产品/版本、进程父子关系、稳定 session ID、公开扩展/API 或本地会话记录；先确认是否承载其他 Agent | P0 → 按证据升阶 |
-| **Pi coding agent** | 尚无专用适配器 | 核实当前 Pi 版本的扩展生命周期、session identity、工具/审批事件和可读取元数据；优先使用受支持的扩展接口，不读取 prompt/源码正文 | P0/P1 起步；P2 需审批信号实测 |
-| **Kiro** | 尚无专用适配器 | 先区分目标是 IDE 内 Agent、CLI 还是两者；核实官方 hooks、扩展、日志或本地 API，以及 session/approval 事件 | P0/P1 起步；按证据升阶 |
-| **Codex CLI** | 进程级识别已有；没有完整 session/approval adapter | 核实版本化事件/本地记录及生命周期；建立稳定 session ID 和明确结束信号 | 当前 P0，目标 P1/P2 |
-| **Gemini CLI** | 进程级识别已有；没有完整 session/approval adapter | 核实稳定 session identity、事件来源、审批语义和恢复能力 | 当前 P0，目标 P1/P2 |
+| **[Herdr](https://github.com/herdrdev/herdr) / [Herdr Core](https://github.com/herdrdev/herdr-core)** | 识别终端宿主、Herdr.app 手动绑定候选；不把宿主计为 Agent。直接 GUI 祖先支持 L1，独立 Core 仅标记来源 | 未读取终端屏幕、调用远程机器或自动定位 pane；实际窗口切回待验收 | 宿主识别，非 Agent |
+| **[Pi coding agent](https://github.com/earendil-works/pi)** | 进程发现 + [可选状态扩展](../integrations/pi/mirai.js)，仅发送 session ID、目录、PID、时间和事件名 | 已测离线启动/退出、合成运行/空闲；未验证真实模型回合，无审批推断 | P0 / P1 实验 |
+| **Kiro** | 识别 kiro-cli、kiro-cli-chat；Kiro.app 仅作为宿主 | 未验证 IDE 内 Agent 或 CLI 实际审批 | P0 实验 |
+| **GitHub Copilot CLI / Cursor Agent** | 识别 copilot、cursor-agent 及已知启动入口，不把 IDE 本身计为会话 | 目前仅进程样本测试，无真实对话验收 | P0 实验 |
+| **Codex CLI** | 已排除已知 app-server、mcp-server 及 ChatGPT 内置进程 | 暂无完整会话或审批接入 | P0 |
+| **Gemini CLI** | 支持原生进程名及 Node 包入口 | 暂无完整会话或审批接入 | P0 |
 | **OpenCode** | SSE、快照、审批和元数据 adapter 已实现；真实审批与恢复验收仍未完成 | 完成真实并发、审批、睡眠唤醒、服务重启和 Focus 验收 | 先完成现有 P1–P4 验收 |
 | **Claude Code** | Hook adapter/receiver 与配置安装逻辑已实现；本机已安装 8 个事件 Hook，已做合成接收端 smoke test | 真实工具允许/拒绝/失败/取消、SessionEnd、去重、Focus 和 20 次样本验收 | 先完成现有 P1–P4 验收 |
+
+## 本地接入与验证
+
+启用自动监测后，支持的 CLI 会显示为“仅进程发现”。macOS 本机核对了 Herdr CLI 0.7.4、Herdr Core 0.1.23 和 Herdr.app 0.1.21（dev.herdr.app）。实际进程链上两条 Pi 会话都经过独立 Core，Mirai 识别出 2 个 Pi 进程和 1 个 Herdr 应用候选，没有额外的 Herdr 会话。多客户端可以共享 Core，不能据此确定窗口。需要时在“绑定宿主”中选择 Herdr，只激活应用，不操作终端。
+
+Pi 1.12.0 可通过 `pi -e /绝对路径/mirai/integrations/pi/mirai.js` 启用扩展。它每次从用户目录读取 Mirai 运行时配置，仅向 127.0.0.1 的 Hook 接收端上报。可用时按进程 PID 与启动时间去重，以 `pi:<session-id>` 标识逻辑会话。扩展不发送对话、工具参数或模型响应。上报失败不阻止 Pi；Mirai 重启后从下一个事件恢复，不回放历史。
+
+| Pi 事件 | Mirai 状态 |
+|---|---|
+| session_start | 空闲 |
+| agent_start | 运行中 |
+| agent_settled | 空闲（包括中止，不能推断成功） |
+| session_shutdown | 已退出 |
+
+忽略仍可能重试的 agent_end，不将普通工具调用或 UI 提示当成审批。移除 -e 参数重启即可停用，不改写 Pi 或 Claude 配置。
+
+在仓库根目录执行（最后一项需要可执行的 Pi CLI，使用临时 HOME、离线 RPC 和禁用工具的会话）：
+
+~~~sh
+node --test integrations/tests/pi.test.mjs
+bash scripts/build-ping.sh debug
+cargo test --locked --manifest-path src-tauri/Cargo.toml --workspace
+cargo test --locked --manifest-path src-tauri/Cargo.toml --test pi_roundtrip -- --ignored --nocapture
+~~~
 
 ## 推荐执行顺序
 

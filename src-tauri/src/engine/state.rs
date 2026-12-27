@@ -164,8 +164,23 @@ impl StateEngine {
                     proc_inst.exited_at = Some(exited_at);
                 }
 
-                self.window_bindings
-                    .retain(|_, b| b.manual || b.process_key.as_deref() != Some(pkey.as_str()));
+                let placeholder = format!("proc:{pkey}");
+                let herdr_closed = self.processes.get(&pkey).is_some_and(|p| {
+                    p.role == ProcessRole::HostApp && p.agent_type == AgentType::Herdr
+                });
+                if herdr_closed {
+                    for process in self.processes.values_mut() {
+                        if process.window_ref.bundle_or_exe.as_deref() == Some("dev.herdr.app") {
+                            process.window_ref = WindowRef::default();
+                        }
+                    }
+                }
+                self.window_bindings.retain(|key, binding| {
+                    key != &placeholder
+                        && (binding.manual || binding.process_key.as_deref() != Some(&pkey))
+                        && !(herdr_closed
+                            && binding.window_ref.bundle_or_exe.as_deref() == Some("dev.herdr.app"))
+                });
 
                 // A short-lived agent can exit after a hook but before its first heartbeat.
                 for sess in self
@@ -976,7 +991,11 @@ impl StateEngine {
             .map(|(k, _)| k.clone())
             .collect();
         for skey in expired_sessions {
-            self.sessions.remove(&skey);
+            if let Some(key) = self.sessions.remove(&skey).and_then(|s| s.process_key) {
+                if let Some(process) = self.processes.get_mut(&key) {
+                    process.attached_session_keys.retain(|id| id != &skey);
+                }
+            }
             self.window_bindings.remove(&skey);
         }
 
@@ -1070,8 +1089,15 @@ impl StateEngine {
             if !proc_inst.attached_session_keys.is_empty() {
                 continue;
             }
+            let key = format!("proc:{}", proc_inst.process_key);
+            let window_ref = self
+                .window_bindings
+                .get(&key)
+                .map(|binding| &binding.window_ref)
+                .unwrap_or(&proc_inst.window_ref)
+                .clone();
             views.push(SessionView {
-                key: format!("proc:{}", proc_inst.process_key),
+                key,
                 agent_type: proc_inst.agent_type,
                 agent_label: proc_inst.agent_type.display_name().to_string(),
                 session_id: None,
@@ -1089,7 +1115,7 @@ impl StateEngine {
                     hook_connected: false,
                     ..Default::default()
                 },
-                window_ref: proc_inst.window_ref.clone(),
+                window_ref,
                 last_state_at: proc_inst.started_at,
                 is_placeholder: true,
             });
@@ -1150,8 +1176,13 @@ impl StateEngine {
         }
         if let Some(ref pk) = sess.process_key {
             if let Some(p) = self.processes.get(pk) {
-                if p.alive && p.window_ref.level != FocusLevel::None {
-                    return p.window_ref.clone();
+                if p.alive {
+                    if let Some(binding) = self.window_bindings.get(&format!("proc:{pk}")) {
+                        return binding.window_ref.clone();
+                    }
+                    if p.window_ref.level != FocusLevel::None || p.window_ref.app_name.is_some() {
+                        return p.window_ref.clone();
+                    }
                 }
             }
         }

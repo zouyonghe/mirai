@@ -45,6 +45,106 @@ fn hook_startup_does_not_report_live_before_confirmation() {
 }
 
 #[test]
+fn herdr_is_a_host_not_an_agent_and_manual_focus_works_on_process_rows() {
+    let mut engine = StateEngine::new();
+    let herdr = WindowRef {
+        level: FocusLevel::L1,
+        app_name: Some("Herdr".into()),
+        bundle_or_exe: Some("dev.herdr.app".into()),
+        ..WindowRef::default()
+    };
+    for (pid, agent_type, role, window_ref) in [
+        (1_000, AgentType::Herdr, ProcessRole::HostApp, herdr.clone()),
+        (
+            1_001,
+            AgentType::Pi,
+            ProcessRole::StandaloneAgent,
+            WindowRef::default(),
+        ),
+    ] {
+        engine.apply(NormalizedEvent::ProcessHeartbeat {
+            agent_type,
+            role,
+            pid,
+            started_at: 1,
+            cwd: None,
+            git_branch: None,
+            window_ref,
+            seen_at: 2,
+        });
+    }
+    let snap = engine.snapshot(2);
+    assert_eq!(snap.total_sessions, 1);
+    assert_eq!(snap.sessions[0].agent_label, "Pi");
+    assert_eq!(snap.sessions[0].window_ref.level, FocusLevel::None);
+    assert_eq!(snap.tui_host_candidates, std::slice::from_ref(&herdr));
+    engine.set_manual_window_binding(&snap.sessions[0].key, herdr.clone(), 3);
+    assert_eq!(engine.snapshot(3).sessions[0].window_ref, herdr);
+    // Even previously confirmed direct associations must go away with the app.
+    engine.apply(NormalizedEvent::ProcessHeartbeat {
+        agent_type: AgentType::Pi,
+        role: ProcessRole::StandaloneAgent,
+        pid: 1_002,
+        started_at: 2,
+        cwd: None,
+        git_branch: None,
+        window_ref: herdr,
+        seen_at: 3,
+    });
+    engine.apply(NormalizedEvent::ProcessExited {
+        pid: 1_000,
+        started_at: 1,
+        exited_at: 4,
+    });
+    let closed = engine.snapshot(4);
+    assert!(closed.tui_host_candidates.is_empty());
+    assert!(closed
+        .sessions
+        .iter()
+        .all(|s| s.window_ref.level == FocusLevel::None));
+}
+
+#[test]
+fn pi_shutdown_gc_restores_a_still_live_process_placeholder() {
+    let mut engine = StateEngine::new();
+    engine.apply(NormalizedEvent::ProcessHeartbeat {
+        agent_type: AgentType::Pi,
+        role: ProcessRole::StandaloneAgent,
+        pid: 90,
+        started_at: 1,
+        cwd: None,
+        git_branch: None,
+        window_ref: WindowRef::default(),
+        seen_at: 2,
+    });
+    engine.apply(NormalizedEvent::SessionStateChanged {
+        agent_type: AgentType::Pi,
+        session_id: "old".into(),
+        status: ExecutionStatus::Exited,
+        source: SignalSource::Plugin,
+        confidence: Confidence::High,
+        event_id: None,
+        conn_gen: None,
+        source_seq: None,
+        event_at: 5,
+        received_at: 5,
+        title: None,
+        tool_name: None,
+        cwd: None,
+        git_branch: None,
+        pid: Some(90),
+        started_at: Some(1),
+        server_id: None,
+        window_ref: None,
+        hook_connected: true,
+    });
+    engine.tick(31_000);
+    let snap = engine.snapshot(31_000);
+    assert_eq!(snap.total_sessions, 1);
+    assert!(snap.sessions[0].is_placeholder);
+}
+
+#[test]
 fn manual_binding_overrides_uncertain_live_tui_association() {
     let mut engine = StateEngine::new();
     for (pid, window_ref) in [(100, warp_l1()), (200, WindowRef::default())] {

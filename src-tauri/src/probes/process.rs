@@ -80,7 +80,7 @@ impl ProcessProbe {
         let pid = Pid::from_u32(pid_u32);
         self.sys.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[pid]),
-            false,
+            true,
             ProcessRefreshKind::nothing()
                 .with_cmd(UpdateKind::OnlyIfNotSet)
                 .with_exe(UpdateKind::OnlyIfNotSet),
@@ -89,6 +89,17 @@ impl ProcessProbe {
         let started_at = proc.start_time().saturating_mul(1000);
         let wref = resolve_host_window(pid_u32, |pid| process_info(&self.sys, pid));
         Some((started_at, wref))
+    }
+
+    /// Pi posts directly from the agent process. Never attach its session to an unrelated PID.
+    pub fn lookup_pi(&mut self, pid: u32) -> Option<(u32, u64, WindowRef)> {
+        let (started_at, host) = self.lookup_pid_info(pid)?;
+        let process = self.sys.process(Pid::from_u32(pid))?;
+        if classify_process(process) != Some((AgentType::Pi, ProcessRole::StandaloneAgent)) {
+            return None;
+        }
+        self.known_alive.insert((pid, started_at));
+        Some((pid, started_at, host))
     }
 
     pub fn lookup_hook_pid_info(&mut self, ancestor_pids: &[u32]) -> Option<(u32, u64, WindowRef)> {
@@ -122,8 +133,64 @@ pub fn classify_process(proc: &Process) -> Option<(AgentType, ProcessRole)> {
         .exe()
         .map(|p| p.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    let cmd_str = proc
-        .cmd()
+    classify_command(&name, &exe, proc.cmd())
+}
+
+fn classify_command(
+    name: &str,
+    exe: &str,
+    args: &[std::ffi::OsString],
+) -> Option<(AgentType, ProcessRole)> {
+    if exe.ends_with("/herdr.app/contents/macos/herdr") {
+        return Some((AgentType::Herdr, ProcessRole::HostApp));
+    }
+    let first = args.get(1).and_then(|v| v.to_str()).unwrap_or_default();
+    let is_node = matches!(name, "node" | "node.exe" | "bun");
+    // Pi sets process.title = "pi". Otherwise match launchers, not prompt arguments.
+    let title = args
+        .first()
+        .and_then(|v| v.to_str())
+        .unwrap_or_default()
+        .trim();
+    let entry = if is_node { first } else { "" };
+    let launcher = if is_node { title } else { name };
+    let cli = if launcher == "pi"
+        || entry.ends_with("/bin/pi")
+        || entry.ends_with("/@earendil-works/pi-coding-agent/dist/bundle/cli.js")
+        || entry.ends_with("/@earendil-works/pi-coding-agent/dist/cli.js")
+        || entry.ends_with("/@mariozechner/pi-coding-agent/dist/cli.js")
+    {
+        Some(AgentType::Pi)
+    } else if name == "kiro-cli-chat" || (name == "kiro-cli" && matches!(first, "" | "chat")) {
+        Some(AgentType::KiroCli)
+    } else if launcher == "cursor-agent" || entry.ends_with("/bin/cursor-agent") {
+        Some(AgentType::CursorAgent)
+    } else if launcher == "copilot"
+        || entry.ends_with("/@github/copilot/index.js")
+        || entry.ends_with("/bin/copilot")
+    {
+        Some(AgentType::CopilotCli)
+    } else if launcher == "gemini"
+        || entry.ends_with("/@google/gemini-cli/bundle/gemini.js")
+        || entry.ends_with("/@google/gemini-cli/dist/index.js")
+        || entry.ends_with("/bin/gemini")
+    {
+        Some(AgentType::GeminiCli)
+    } else {
+        None
+    };
+    if let Some(agent) = cli {
+        let command = if is_node && entry.starts_with('/') {
+            args.get(2).and_then(|v| v.to_str()).unwrap_or_default()
+        } else {
+            first
+        };
+        if matches!(command, "mcp-server" | "--help" | "--version" | "-V") {
+            return None;
+        }
+        return Some((agent, ProcessRole::StandaloneAgent));
+    }
+    let cmd_str = args
         .iter()
         .map(|s| s.to_string_lossy().to_lowercase())
         .collect::<Vec<_>>()
@@ -131,7 +198,7 @@ pub fn classify_process(proc: &Process) -> Option<(AgentType, ProcessRole)> {
 
     // A real agent may live under a directory named "mirai".
     if matches!(
-        name.as_str(),
+        name,
         "mirai" | "mirai-ping" | "mirai.exe" | "mirai-ping.exe"
     ) {
         return None;
@@ -170,14 +237,15 @@ pub fn classify_process(proc: &Process) -> Option<(AgentType, ProcessRole)> {
 
     // Codex CLI (exclude Chrome extension host)
     if (name == "codex" || exe.ends_with("/codex"))
+        && !matches!(first, "app-server" | "mcp-server" | "--version" | "--help")
+        && !exe.contains("/chatgpt.app/contents/")
         && !cmd_str.contains("chrome-extension")
         && !cmd_str.contains("extension-host")
     {
         return Some((AgentType::CodexCli, ProcessRole::StandaloneAgent));
     }
 
-    // Gemini CLI
-    if name == "gemini" || exe.ends_with("/gemini") {
+    if exe.ends_with("/gemini") {
         return Some((AgentType::GeminiCli, ProcessRole::StandaloneAgent));
     }
 
@@ -215,6 +283,7 @@ fn process_info(sys: &System, pid: u32) -> Option<ProcessInfo> {
 fn resolve_host_window(start_pid: u32, lookup: impl Fn(u32) -> Option<ProcessInfo>) -> WindowRef {
     let mut cur = Some(start_pid);
     let mut depth = 0;
+    let mut detached_host = None;
 
     while let Some(pid) = cur {
         if depth > 12 {
@@ -228,6 +297,37 @@ fn resolve_host_window(start_pid: u32, lookup: impl Fn(u32) -> Option<ProcessInf
         let low_name = info.name;
         let low_exe = info.exe;
 
+        // Above a persistent server, a terminal may only have started the server.
+        let herdr_app = low_exe.ends_with("/herdr.app/contents/macos/herdr");
+        if detached_host.is_some()
+            && !herdr_app
+            && !matches!(low_name.as_str(), "herdr-core" | "herdr")
+        {
+            break;
+        }
+        let desktop = if herdr_app {
+            Some(("Herdr", "dev.herdr.app"))
+        } else if low_exe.ends_with("/kiro.app/contents/macos/electron") {
+            Some(("Kiro", "dev.kiro.desktop"))
+        } else {
+            None
+        };
+        if let Some((app, bundle)) = desktop {
+            return WindowRef {
+                level: FocusLevel::L1,
+                app_name: Some(app.into()),
+                bundle_or_exe: Some(bundle.into()),
+                ..WindowRef::default()
+            };
+        }
+        if matches!(low_name.as_str(), "herdr-core" | "herdr") {
+            // A detached server can have many clients. Don't guess a terminal window.
+            detached_host = Some(if low_name == "herdr-core" {
+                "Herdr Core"
+            } else {
+                "Herdr"
+            });
+        }
         if low_exe.contains("warp.app") || low_name == "warp" {
             return WindowRef {
                 level: FocusLevel::L1,
@@ -305,7 +405,10 @@ fn resolve_host_window(start_pid: u32, lookup: impl Fn(u32) -> Option<ProcessInf
         }
     }
 
-    WindowRef::default()
+    WindowRef {
+        app_name: detached_host.map(str::to_owned),
+        ..WindowRef::default()
+    }
 }
 
 fn resolve_hook_process(
@@ -367,6 +470,144 @@ pub fn now_millis() -> u64 {
 #[cfg(test)]
 mod hook_process_tests {
     use super::*;
+
+    #[test]
+    fn detects_agent_entrypoints_but_not_mentions_in_prompts() {
+        let cases = [
+            ("node", "pi", "", "pi"),
+            ("node", "node", "/usr/local/bin/pi", "pi"),
+            (
+                "node",
+                "node",
+                "/lib/@earendil-works/pi-coding-agent/dist/bundle/cli.js",
+                "pi",
+            ),
+            (
+                "node",
+                "node",
+                "/lib/@mariozechner/pi-coding-agent/dist/cli.js",
+                "pi",
+            ),
+            (
+                "node",
+                "node",
+                "/lib/@google/gemini-cli/bundle/gemini.js",
+                "gemini_cli",
+            ),
+            (
+                "node",
+                "node",
+                "/lib/@github/copilot/index.js",
+                "copilot_cli",
+            ),
+            ("copilot", "copilot", "", "copilot_cli"),
+            ("kiro-cli-chat", "kiro-cli-chat", "", "kiro_cli"),
+            ("cursor-agent", "cursor-agent", "", "cursor_agent"),
+            ("codex", "codex", "", "codex_cli"),
+            ("gemini", "gemini", "", "gemini_cli"),
+            ("claude", "claude", "", "claude_code"),
+            ("node", "node", "./pi.js", ""),
+            ("node", "node", "--eval", ""),
+            ("node", "gemini", "", "gemini_cli"),
+            ("node", "copilot", "", "copilot_cli"),
+            ("node", "cursor-agent", "", "cursor_agent"),
+            ("node", "node", "--print", ""),
+            ("kiro-cli", "kiro-cli", "doctor", ""),
+            ("node", "node", "--require", ""),
+            ("node", "node", "-e", ""),
+            ("node", "node", "/tmp/pi", ""),
+            ("bash", "bash", "/usr/local/bin/pi", ""),
+            ("copilot-language-server", "copilot-language-server", "", ""),
+            ("codex", "codex", "app-server", ""),
+            ("codex", "codex", "mcp-server", ""),
+            ("herdr-core", "herdr-core", "", ""),
+            ("herdr", "herdr", "agent", ""),
+        ];
+        for (name, argv0, entry, expected) in cases {
+            let args = [
+                argv0.into(),
+                entry.into(),
+                "/lib/@google/gemini-cli/bundle/gemini.js".into(),
+            ];
+            let actual = classify_command(name, name, &args);
+            assert_eq!(
+                actual.map(|(agent, _)| agent.as_str()).unwrap_or(""),
+                expected,
+                "{name}: {entry}"
+            );
+        }
+    }
+
+    #[test]
+    fn herdr_server_launcher_is_not_the_active_client() {
+        for (launcher, expected) in [("warp", FocusLevel::None), ("herdr", FocusLevel::L1)] {
+            let host = resolve_host_window(10, |pid| {
+                let (name, parent, exe) = match pid {
+                    10 => ("node", Some(9), "/bin/node"),
+                    9 => ("herdr-core", Some(8), "/bin/herdr-core"),
+                    8 if launcher == "herdr" => (
+                        launcher,
+                        None,
+                        "/applications/herdr.app/contents/macos/herdr",
+                    ),
+                    8 => (launcher, None, "/applications/warp.app/contents/macos/warp"),
+                    _ => return None,
+                };
+                Some(ProcessInfo {
+                    parent,
+                    name: name.into(),
+                    exe: exe.into(),
+                    claude_node: false,
+                })
+            });
+            assert_eq!(host.level, expected);
+            assert_eq!(
+                host.app_name.as_deref(),
+                Some(if launcher == "herdr" {
+                    "Herdr"
+                } else {
+                    "Herdr Core"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn detached_herdr_core_is_not_proof_of_a_gui_window() {
+        for (exe, level, app) in [
+            (
+                "/applications/herdr.app/contents/macos/herdr",
+                FocusLevel::L1,
+                "Herdr",
+            ),
+            (
+                "/applications/kiro.app/contents/macos/electron",
+                FocusLevel::L1,
+                "Kiro",
+            ),
+            ("/home/bin/herdr-core", FocusLevel::None, "Herdr Core"),
+            ("/home/bin/herdr", FocusLevel::None, "Herdr"),
+        ] {
+            let host = resolve_host_window(10, |pid| {
+                Some(ProcessInfo {
+                    parent: (pid == 10).then_some(9),
+                    name: if pid == 10 {
+                        "node".into()
+                    } else {
+                        exe.rsplit('/').next().unwrap().into()
+                    },
+                    exe: if pid == 10 {
+                        "/bin/node".into()
+                    } else {
+                        exe.into()
+                    },
+                    claude_node: false,
+                })
+            });
+            assert_eq!(host.level, level);
+            assert_eq!(host.app_name.as_deref(), Some(app));
+        }
+    }
 
     #[test]
     fn missing_hook_ancestors_do_not_trigger_a_full_scan() {

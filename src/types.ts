@@ -3,6 +3,11 @@ export type AgentType =
   | "opencode"
   | "codex_cli"
   | "gemini_cli"
+  | "pi"
+  | "copilot_cli"
+  | "kiro_cli"
+  | "cursor_agent"
+  | "herdr"
   | "custom";
 
 export type DisplayStatus =

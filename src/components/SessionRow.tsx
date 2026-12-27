@@ -74,7 +74,9 @@ export const SessionRow: React.FC<SessionRowProps> = ({
               ? t.completed
               : session.is_placeholder
                 ? t.processOnly
-                : t.idle;
+                : session.display_status === "Exited"
+                  ? t.exited
+                  : t.idle;
 
   const focusLabel =
     session.window_ref.level !== "NONE"
@@ -86,7 +88,10 @@ export const SessionRow: React.FC<SessionRowProps> = ({
       ? "SSE"
       : session.source === "hook"
         ? "Hook"
-        : "Proc";
+        : session.source === "plugin"
+          ? "Plugin"
+          : "Proc";
+  const detachedHost = session.window_ref.level === "NONE" && session.window_ref.app_name;
 
   return (
     <div
@@ -159,8 +164,8 @@ export const SessionRow: React.FC<SessionRowProps> = ({
         >
           {subtitle}
         </span>
-        <span className="text-[10px] text-white/40 shrink-0 tabular">
-          {session.agent_label} · {sourceTag} · {formatAge(nowMs, session.last_state_at, t.now)}
+        <span className="text-[10px] text-white/40 shrink-0 max-w-[65%] truncate tabular">
+          {session.agent_label} · {detachedHost && `${detachedHost} · `}{sourceTag} · {formatAge(nowMs, session.last_state_at, t.now)}
         </span>
       </div>
     </div>

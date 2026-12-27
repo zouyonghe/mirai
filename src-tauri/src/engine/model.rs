@@ -8,6 +8,11 @@ pub enum AgentType {
     OpenCode,
     CodexCli,
     GeminiCli,
+    Pi,
+    CopilotCli,
+    KiroCli,
+    CursorAgent,
+    Herdr,
     Custom,
 }
 
@@ -18,6 +23,11 @@ impl AgentType {
             AgentType::OpenCode => "opencode",
             AgentType::CodexCli => "codex_cli",
             AgentType::GeminiCli => "gemini_cli",
+            AgentType::Pi => "pi",
+            AgentType::CopilotCli => "copilot_cli",
+            AgentType::KiroCli => "kiro_cli",
+            AgentType::CursorAgent => "cursor_agent",
+            AgentType::Herdr => "herdr",
             AgentType::Custom => "custom",
         }
     }
@@ -28,6 +38,11 @@ impl AgentType {
             AgentType::OpenCode => "OpenCode",
             AgentType::CodexCli => "Codex CLI",
             AgentType::GeminiCli => "Gemini CLI",
+            AgentType::Pi => "Pi",
+            AgentType::CopilotCli => "GitHub Copilot CLI",
+            AgentType::KiroCli => "Kiro CLI",
+            AgentType::CursorAgent => "Cursor Agent",
+            AgentType::Herdr => "Herdr",
             AgentType::Custom => "Agent",
         }
     }
@@ -42,6 +57,7 @@ pub enum ProcessRole {
     TuiClient,
     Helper,
     McpChild,
+    HostApp,
 }
 
 /// Separate execution status from approvals (P1-3)

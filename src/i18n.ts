@@ -47,6 +47,9 @@ export interface Messages {
   working: string;
   completed: string;
   processOnly: string;
+  exited: string;
+  localAgents: string;
+  localAgentsDesc: string;
   idle: string;
   unbound: string;
   bindHost: string;
@@ -109,7 +112,7 @@ const en: Messages = {
   trackedCount: (n) => `${n} tracked`,
   adaptersOffline: "Adapters offline · reconnecting",
   noActiveSessions: "No active AI sessions detected",
-  emptyHint: "Start OpenCode or Claude Code in any terminal to monitor live.",
+  emptyHint: "Start a supported agent in a terminal. Enable Auto Watch for process discovery.",
   autoWatch: "Auto Watch",
   nextWait: "Next Wait",
   muted: "Muted",
@@ -122,7 +125,10 @@ const en: Messages = {
   waitingResync: "Waiting to resync…",
   working: "Working…",
   completed: "Completed",
-  processOnly: "Process only · Hook not connected",
+  processOnly: "Process only",
+  exited: "Session ended",
+  localAgents: "Other local agents",
+  localAgentsDesc: "Auto Watch detects Pi, Codex CLI, Gemini CLI, GitHub Copilot CLI, Kiro CLI and Cursor Agent. Use the optional Pi extension for session status. Herdr is a host, not a separate agent.",
   idle: "Idle",
   unbound: "Unbound",
   bindHost: "Bind host…",
@@ -184,7 +190,7 @@ const zh: Messages = {
   trackedCount: (n) => `已跟踪 ${n}`,
   adaptersOffline: "采集器离线 · 正在重连",
   noActiveSessions: "未检测到活跃的 AI 会话",
-  emptyHint: "在任意终端启动 OpenCode 或 Claude Code 即可自动监控。",
+  emptyHint: "在终端启动支持的 Agent，开启自动监测即可发现进程。",
   autoWatch: "自动监测",
   nextWait: "跳至待审",
   muted: "已静音",
@@ -197,7 +203,10 @@ const zh: Messages = {
   waitingResync: "等待重新同步…",
   working: "执行中…",
   completed: "已完成",
-  processOnly: "仅进程发现 · 未接入 Hook",
+  processOnly: "仅进程发现",
+  exited: "会话已结束",
+  localAgents: "其他本地 Agent",
+  localAgentsDesc: "自动监测可发现 Pi、Codex CLI、Gemini CLI、GitHub Copilot CLI、Kiro CLI 和 Cursor Agent。Pi 扩展可上报会话状态。Herdr 作为宿主，不单独计入会话。",
   idle: "空闲",
   unbound: "未绑定",
   bindHost: "绑定宿主…",

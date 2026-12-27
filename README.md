@@ -40,6 +40,19 @@ Click the Mirai menu bar icon or press `⌃⌘M` to open the panel. Start a loca
 | --- | --- | --- |
 | OpenCode | Start the local service. Mirai reads `~/.local/state/opencode/service.json` and connects in read-only mode. | Session status, pending approvals, and connection health |
 | Claude Code | Enable **Auto Watch** to discover processes. Install the hooks below for session events. | Process presence by default, plus tool calls and approval events with hooks installed |
+| Pi | Enable Auto Watch. Optionally load the extension below. | Process presence; the extension reports running, idle, and exited sessions. |
+| Codex CLI, Gemini CLI, GitHub Copilot CLI, Kiro CLI, Cursor Agent | Enable Auto Watch. | Process discovery only, not approval tracking. |
+| [Herdr](https://github.com/herdrdev/herdr) / Herdr Core | Detected as a host, not another agent. | Bind Herdr.app manually when a detached Core cannot identify a window. |
+
+### Optional Pi extension
+
+Start Mirai, then run this from the repository root. From another project, pass the absolute path to the extension instead.
+
+~~~sh
+pi -e "$PWD/integrations/pi/mirai.js"
+~~~
+
+Restart Pi without `-e` to disable it. The extension reports local session metadata, not prompts, tool arguments or approvals. See [adapter coverage](docs/AGENT_ADAPTERS.md) (Chinese).
 
 ### Install Claude Code hooks
 

@@ -104,7 +104,7 @@ export const HookDrawer: React.FC<HookDrawerProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-2.5">
+    <div className="mirai-scroll max-h-[570px] overflow-y-auto flex flex-col gap-2.5 [&>*]:shrink-0">
       <div className="flex items-center justify-between">
         <button
           type="button"
@@ -126,6 +126,12 @@ export const HookDrawer: React.FC<HookDrawerProps> = ({
         </div>
         <p className="text-[11px] text-white/55 leading-relaxed">{t.opencodeReadOnlyDesc}</p>
       </div>
+
+      <details className="mirai-tile rounded-[16px] p-3">
+        <summary className="text-[12.5px] font-semibold text-white cursor-pointer">{t.localAgents}</summary>
+        <p className="mt-2 text-[11px] text-white/70 leading-relaxed">{t.localAgentsDesc}</p>
+        <code className="mt-1 block text-[10px] text-white/75">pi -e ./integrations/pi/mirai.js</code>
+      </details>
 
       <div className="mirai-tile rounded-[16px] p-3 flex flex-col gap-2.5">
         <div className="flex items-center justify-between">
@@ -183,7 +189,7 @@ export const HookDrawer: React.FC<HookDrawerProps> = ({
         )}
 
         {previewState === "ready" && preview && !preview.already_installed && (
-          <pre className="mirai-well rounded-[10px] p-2 text-[10px] text-white/75 overflow-x-auto whitespace-pre-wrap leading-relaxed font-mono">
+          <pre className="mirai-well rounded-[10px] p-2 text-[10px] text-white/75 max-h-[160px] overflow-auto whitespace-pre-wrap break-all leading-relaxed font-mono">
             {preview.preview_snippet}
           </pre>
         )}
