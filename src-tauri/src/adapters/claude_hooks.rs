@@ -51,13 +51,13 @@ pub fn resolve_mirai_ping_bin() -> Result<String, String> {
             // 1. Bundled sibling inside .app/Contents/MacOS/mirai-ping or target/debug/mirai-ping
             let sibling = dir.join(ping_filename());
             if is_executable_file(&sibling) {
-                return Ok(sibling.to_string_lossy().to_string());
+                return checked_helper_path(&sibling).map(str::to_owned);
             }
             // 2. Cargo dev build sibling when running tests/examples from deps/
             if let Some(parent) = dir.parent() {
                 let up_sibling = parent.join(ping_filename());
                 if is_executable_file(&up_sibling) {
-                    return Ok(up_sibling.to_string_lossy().to_string());
+                    return checked_helper_path(&up_sibling).map(str::to_owned);
                 }
             }
         }
@@ -74,6 +74,19 @@ fn ping_filename() -> &'static str {
     {
         "mirai-ping"
     }
+}
+
+// Hook commands quote the helper with double quotes; shell expansions are still active.
+fn checked_helper_path(path: &Path) -> Result<&str, String> {
+    let bin = path.to_str().ok_or("Helper path must be UTF-8")?;
+    if !path.is_absolute()
+        || bin.rsplit(std::path::is_separator).next() != Some(ping_filename())
+        || bin.contains(['"', '$', '`', '\r', '\n'])
+        || (cfg!(unix) && bin.contains('\\'))
+    {
+        return Err("Cannot safely quote mirai-ping path; move Mirai to Applications".into());
+    }
+    Ok(bin)
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -269,12 +282,10 @@ fn exact_mirai_event<'a>(sub: &'a Value, event: &str) -> Option<&'a str> {
     let cmd = sub.get("command").and_then(Value::as_str)?;
     let prefix = cmd.strip_prefix('"')?;
     let (path, suffix) = prefix.split_once('"')?;
-    if suffix != format!(" --agent claude_code --event {event}")
-        || Path::new(path).file_name().and_then(|n| n.to_str()) != Some("mirai-ping")
-    {
+    if suffix != format!(" --agent claude_code --event {event}") {
         return None;
     }
-    Some(path)
+    checked_helper_path(Path::new(path)).ok()
 }
 
 /// P1-2 & P1-4: Require non-empty expected_hash AND verified executable mirai-ping path!
@@ -298,6 +309,7 @@ pub fn install_hooks_at(path: &Path, ping_bin: &str, expected_hash: &str) -> Res
     if expected_hash.trim().is_empty() {
         return Err("Missing preview hash: preview required before writing".into());
     }
+    checked_helper_path(Path::new(ping_bin))?;
     if !is_executable_file(Path::new(ping_bin)) {
         return Err(format!(
             "mirai-ping executable not found or not executable: {}",
@@ -318,7 +330,6 @@ pub fn install_hooks_at(path: &Path, ping_bin: &str, expected_hash: &str) -> Res
 
     let mut root: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
     let mut changed = false;
-    let (_, events_to_update) = migration_for_value(&root, ping_bin);
     let obj = root
         .as_object_mut()
         .ok_or("settings.json root must be a JSON object")?;
@@ -334,24 +345,7 @@ pub fn install_hooks_at(path: &Path, ping_bin: &str, expected_hash: &str) -> Res
             .as_array_mut()
             .ok_or_else(|| format!("hooks.{} must be an array", ev))?;
 
-        if events_to_update.iter().any(|event| event == ev) {
-            for group in arr.iter_mut() {
-                if let Some(sub_hooks) = group.get_mut("hooks").and_then(Value::as_array_mut) {
-                    sub_hooks.retain(|sub| match exact_mirai_event(sub, ev) {
-                        Some(path) => path == ping_bin,
-                        None => true,
-                    });
-                }
-            }
-            arr.retain(|group| {
-                !(group.get("matcher").and_then(Value::as_str) == Some("")
-                    && group
-                        .get("hooks")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty))
-            });
-            changed = true;
-        }
+        changed |= remove_mirai_entries(arr, ev, Some(ping_bin));
         if !arr.iter().any(|group| {
             group
                 .get("hooks")
@@ -380,34 +374,38 @@ fn mirai_hook(bin: &str, event: &str) -> Value {
     json!({"type":"command", "command":format!("\"{}\" --agent claude_code --event {}", bin, event)})
 }
 
-/// P0-3: Surgical sub-hook removal — ONLY removes Mirai sub-hook commands inside each group,
-/// strictly preserving co-located user hooks, matchers, and exact order!
-pub fn uninstall_hooks_at(path: &Path) -> Result<(), String> {
-    if !path.exists() {
-        return Ok(());
-    }
-    remove_matching_hooks(path, &resolve_mirai_ping_bin()?)
+// Migration keeps the current helper; uninstall removes all exact Mirai entries.
+fn remove_mirai_entries(groups: &mut Vec<Value>, event: &str, keep_bin: Option<&str>) -> bool {
+    let mut changed = false;
+    groups.retain_mut(|group| {
+        let Some(subs) = group.get_mut("hooks").and_then(Value::as_array_mut) else {
+            return true;
+        };
+        let before = subs.len();
+        subs.retain(|sub| exact_mirai_event(sub, event).is_none_or(|bin| Some(bin) == keep_bin));
+        if subs.len() == before {
+            return true;
+        }
+        changed = true;
+        // Only discard a default group emptied by this operation, never user metadata.
+        *group != json!({"matcher":"", "hooks":[]})
+    });
+    changed
 }
 
-fn remove_matching_hooks(path: &Path, _ping_bin: &str) -> Result<(), String> {
+pub fn uninstall_hooks_at(path: &Path) -> Result<(), String> {
+    if !path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
     let raw = fs::read_to_string(path).map_err(|e| e.to_string())?;
     let mut root: Value = serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON: {}", e))?;
     let mut changed = false;
     if let Some(hooks) = root.get_mut("hooks").and_then(|v| v.as_object_mut()) {
         for &event in EVENTS {
             if let Some(groups) = hooks.get_mut(event).and_then(Value::as_array_mut) {
-                let was_empty = groups.is_empty();
-                groups.retain_mut(|group| {
-                    if let Some(sub_hooks) = group.get_mut("hooks").and_then(|h| h.as_array_mut()) {
-                        let before = sub_hooks.len();
-                        sub_hooks.retain(|sub| exact_mirai_event(sub, event).is_none());
-                        changed |= before != sub_hooks.len();
-                        !(before > 0 && *group == json!({"matcher":"", "hooks":[]}))
-                    } else {
-                        true
-                    }
-                });
-                if !was_empty && groups.is_empty() {
+                let removed = remove_mirai_entries(groups, event, None);
+                changed |= removed;
+                if removed && groups.is_empty() {
                     hooks.remove(event);
                 }
             }
@@ -548,7 +546,7 @@ mod tests {
         ]}]}})
         .to_string();
         fs::write(&path, &raw).unwrap();
-        remove_matching_hooks(&path, "/Applications/Mirai.app/Contents/MacOS/mirai-ping").unwrap();
+        uninstall_hooks_at(&path).unwrap();
         let installed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(installed["hooks"]["Other"], json!([]));
         assert_eq!(
@@ -614,17 +612,76 @@ mod tests {
     fn uninstall_removes_exact_hooks_from_old_helper_paths_only() {
         let dir = fixture("stale-uninstall");
         let path = dir.join(".claude/settings.json");
-        let current_bin = make_dummy_executable(&dir);
         let old_hook = mirai_hook("/old/location/mirai-ping", "Stop");
         let custom_hook = json!({"type":"command", "command":"/old/location/mirai-ping --agent claude_code --event Stop --custom"});
         let extended_hook = json!({"type":"command", "command":"\"/old/location/mirai-ping\" --agent claude_code --event Stop", "timeout":10});
         fs::write(&path, json!({"hooks":{"Stop":[{"matcher":"", "hooks":[old_hook, custom_hook.clone(), extended_hook.clone()]}]}}).to_string()).unwrap();
 
-        remove_matching_hooks(&path, current_bin.to_str().unwrap()).unwrap();
+        uninstall_hooks_at(&path).unwrap();
 
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let hooks = after["hooks"]["Stop"][0]["hooks"].as_array().unwrap();
         assert_eq!(hooks, &[custom_hook, extended_hook]);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migration_and_uninstall_preserve_empty_and_custom_groups() {
+        let dir = fixture("group-preservation");
+        let path = dir.join(".claude/settings.json");
+        let bin = make_dummy_executable(&dir);
+        let bin = bin.to_str().unwrap();
+        let old = mirai_hook("/old/mirai-ping", "Stop");
+        let empty = json!({"matcher":"", "hooks":[]});
+        let custom = json!({"matcher":"", "hooks":[old], "timeout":10});
+        let user = json!({"type":"command", "command":"echo keep"});
+        let raw = json!({"hooks":{"Stop":[
+            empty, custom, {"matcher":"", "hooks":[old]},
+            {"matcher":"Bash", "hooks":[old, user]},
+            {"matcher":"", "hooks":[mirai_hook(bin, "Stop")]}
+        ]}})
+        .to_string();
+        fs::write(&path, &raw).unwrap();
+
+        install_hooks_at(&path, bin, &simple_hash(&raw)).unwrap();
+        let installed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let preserved = json!([
+            empty, {"matcher":"", "hooks":[], "timeout":10},
+            {"matcher":"Bash", "hooks":[user]}
+        ]);
+        let mut expected = preserved.clone();
+        expected
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"matcher":"", "hooks":[mirai_hook(bin, "Stop")]}));
+        assert_eq!(installed["hooks"]["Stop"], expected);
+
+        uninstall_hooks_at(&path).unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["hooks"]["Stop"], preserved);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn user_helper_commands_do_not_trigger_migration_or_uninstall() {
+        let dir = fixture("user-commands");
+        let path = dir.join(".claude/settings.json");
+        let bin = "/Applications/Mirai.app/Contents/MacOS/mirai-ping";
+        let settings = json!({"hooks":{"Stop":[{"matcher":"", "hooks":[
+            mirai_hook("mirai-ping", "Stop"),
+            mirai_hook("./tools/mirai-ping", "Stop"),
+            mirai_hook("/opt/$USER/mirai-ping", "Stop"),
+            mirai_hook("/other/mirai-ping/", "Stop"),
+            mirai_hook("/other/mirai-ping", "PreToolUse")
+        ]}], "PreToolUse":[]}});
+        let raw = settings.to_string();
+        fs::write(&path, &raw).unwrap();
+        let (add, update) = migration_for_value(&settings, bin);
+        assert!(update.is_empty());
+        assert!(add.contains(&"Stop".to_string()));
+        uninstall_hooks_at(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), raw);
+        assert!(!dir.join(".mirai/backups").exists());
         fs::remove_dir_all(dir).unwrap();
     }
 
@@ -651,6 +708,18 @@ mod tests {
         ] {
             assert!(EVENTS.contains(&event), "missing {event}");
         }
+    }
+
+    #[test]
+    fn install_rejects_paths_that_expand_inside_double_quotes() {
+        let dir = fixture("unsafe-path");
+        let path = dir.join(".claude/settings.json");
+        let parent = dir.join("$HOME");
+        fs::create_dir(&parent).unwrap();
+        let bin = make_dummy_executable(&parent);
+        assert!(install_hooks_at(&path, bin.to_str().unwrap(), &simple_hash("{}")).is_err());
+        assert!(!path.exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -682,8 +751,8 @@ mod tests {
         install_hooks_at(&path, bin.to_str().unwrap(), &simple_hash(original)).unwrap();
         let installed = fs::read_to_string(&path).unwrap();
         install_hooks_at(&path, bin.to_str().unwrap(), &simple_hash(&installed)).unwrap();
-        remove_matching_hooks(&path, bin.to_str().unwrap()).unwrap();
-        remove_matching_hooks(&path, bin.to_str().unwrap()).unwrap();
+        uninstall_hooks_at(&path).unwrap();
+        uninstall_hooks_at(&path).unwrap();
         let copies: Vec<_> = fs::read_dir(dir.join(".mirai/backups"))
             .unwrap()
             .map(|f| fs::read_to_string(f.unwrap().path()).unwrap())
@@ -716,8 +785,8 @@ mod tests {
         fs::write(&path, serde_json::to_string_pretty(&mixed).unwrap()).unwrap();
 
         // Uninstall twice (idempotent)
-        remove_matching_hooks(&path, "/Applications/Mirai.app/Contents/MacOS/mirai-ping").unwrap();
-        remove_matching_hooks(&path, "/Applications/Mirai.app/Contents/MacOS/mirai-ping").unwrap();
+        uninstall_hooks_at(&path).unwrap();
+        uninstall_hooks_at(&path).unwrap();
 
         let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         let stop_groups = after["hooks"]["Stop"].as_array().unwrap();

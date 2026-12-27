@@ -23,9 +23,16 @@ struct HookEnvelope {
     payload: serde_json::Value,
 }
 
+const REPORT_TIMEOUT: Duration = Duration::from_millis(80);
+
 fn main() {
-    // Fail-open strictly: ANY error must exit 0 so we never block or break any AI Agent.
-    let _ = run();
+    // Bound the entire hook, including stdin and ps. Never join a stalled worker.
+    let (done, finished) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || {
+        let _ = run();
+        let _ = done.send(());
+    });
+    let _ = finished.recv_timeout(REPORT_TIMEOUT);
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -54,13 +61,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let runtime: RuntimeConfig = serde_json::from_str(&runtime_str)?;
 
     let stdin = io::stdin();
-    let stdin_buf = read_hook_stdin(stdin.lock(), stdin.is_terminal())?;
-
-    let raw_payload: serde_json::Value = if stdin_buf.trim().is_empty() {
-        serde_json::json!({})
-    } else {
-        serde_json::from_str(&stdin_buf).unwrap_or_else(|_| serde_json::json!({}))
-    };
+    let raw_payload = read_hook_stdin(stdin.lock(), stdin.is_terminal())?;
 
     // Privacy-first sanitization: keep ONLY low-sensitivity metadata (session_id, cwd, tool_name, hook_event_name)
     let sanitized = sanitize_payload(&raw_payload);
@@ -69,7 +70,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .get("cwd")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
-        .or_else(|| env::current_dir().ok().map(|p| p.to_string_lossy().to_string()));
+        .or_else(|| {
+            env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        });
 
     let ppid = get_ppid();
     let ancestor_pids = process_ancestors(ppid);
@@ -90,10 +95,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let body = serde_json::to_string(&envelope)?;
     let addr: SocketAddr = format!("127.0.0.1:{}", runtime.port).parse()?;
-    let timeout = Duration::from_millis(80);
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)?;
-    stream.set_write_timeout(Some(timeout))?;
-    stream.set_read_timeout(Some(timeout))?;
+    let mut stream = TcpStream::connect_timeout(&addr, REPORT_TIMEOUT)?;
+    stream.set_write_timeout(Some(REPORT_TIMEOUT))?;
+    stream.set_read_timeout(Some(REPORT_TIMEOUT))?;
 
     let req = format!(
         "POST /hook HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Mirai-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -108,16 +112,28 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn read_hook_stdin<R: Read>(reader: R, is_terminal: bool) -> io::Result<String> {
-    let mut input = String::new();
-    if !is_terminal {
-        reader.take(256 * 1024).read_to_string(&mut input)?;
+fn read_hook_stdin<R: Read>(reader: R, is_terminal: bool) -> io::Result<serde_json::Value> {
+    if is_terminal {
+        return Err(io::ErrorKind::NotConnected.into());
     }
-    Ok(input)
+    const LIMIT: usize = 256 * 1024;
+    let mut input = Vec::new();
+    reader.take((LIMIT + 1) as u64).read_to_end(&mut input)?;
+    if input.len() > LIMIT {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let payload: serde_json::Value = serde_json::from_slice(&input)?;
+    if !payload.is_object() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(payload)
 }
 
 fn process_ancestors(mut pid: u32) -> Vec<u32> {
-    let Ok(output) = Command::new("/bin/ps").args(["-axo", "pid=,ppid="]).output() else {
+    let Ok(output) = Command::new("/bin/ps")
+        .args(["-axo", "pid=,ppid="])
+        .output()
+    else {
         return Vec::new();
     };
     let Ok(table) = String::from_utf8(output.stdout) else {
@@ -136,7 +152,9 @@ fn process_ancestors(mut pid: u32) -> Vec<u32> {
             break;
         }
         ancestors.push(pid);
-        let Some(parent_pid) = parents.get(&pid) else { break };
+        let Some(parent_pid) = parents.get(&pid) else {
+            break;
+        };
         pid = *parent_pid;
     }
     ancestors
@@ -156,7 +174,7 @@ fn sanitize_payload(v: &serde_json::Value) -> serde_json::Value {
         "request_id",
         "cwd",
     ] {
-        if let Some(val) = v.get(key) {
+        if let Some(val) = v.get(key).filter(|val| val.is_string() || val.is_boolean()) {
             out.insert(key.to_string(), val.clone());
         }
     }
@@ -191,6 +209,8 @@ mod tests {
             "tool_name": "Bash",
             "hook_event_name": "PermissionRequest",
             "tool_input": { "command": "export SECRET_KEY=abc123 && rm -rf /tmp/x" },
+            "tool_use_id": { "prompt": "not a valid ID" },
+            "stop_hook_active": false,
             "prompt": "super secret company prompt",
             "cwd": "/Users/dev/mirai"
         });
@@ -200,13 +220,27 @@ mod tests {
         assert_eq!(clean["hook_event_name"], "PermissionRequest");
         assert_eq!(clean["cwd"], "/Users/dev/mirai");
         assert!(clean.get("tool_input").is_none());
+        assert!(clean.get("tool_use_id").is_none());
+        assert_eq!(clean["stop_hook_active"], false);
         assert!(clean.get("prompt").is_none());
     }
 
     #[test]
     fn does_not_read_stdin_when_attached_to_a_terminal() {
-        let input = read_hook_stdin(&b"must not read"[..], true).unwrap();
-        assert!(input.is_empty());
+        let err = read_hook_stdin(&b"{}"[..], true).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotConnected);
+    }
+
+    #[test]
+    fn never_treats_truncated_input_as_a_complete_event() {
+        for invalid in ["", "{", "null", "[]"] {
+            assert!(read_hook_stdin(invalid.as_bytes(), false).is_err());
+        }
+        let mut input = vec![b' '; 256 * 1024];
+        input[..2].copy_from_slice(b"{}");
+        assert!(read_hook_stdin(&input[..], false).is_ok());
+        input.push(b'!');
+        assert!(read_hook_stdin(&input[..], false).is_err());
     }
 
     #[test]
