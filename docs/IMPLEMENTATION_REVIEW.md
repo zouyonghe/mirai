@@ -27,7 +27,7 @@ MIRAI_PING_BIN="$PWD/src-tauri/target/debug/bundle/macos/Mirai.app/Contents/MacO
 
 ## Hook 配置保全与 OpenCode 重连复审（基于 222ff89）
 
-**两轮审查后的结果**：Rust workspace 默认测试 55 项通过、0 失败（主库 47、上报程序 6、fail-open 集成测试 2；packaged `hook_roundtrip` 与专用延迟测试默认忽略）。另单独用 packaged `mirai-ping` 执行了 `hook_roundtrip`，41/41 个事件通过。全 workspace rustfmt、前端生产构建和 Tauri Debug App 打包通过（48.01 MiB）。
+**两轮审查后的结果**：Rust workspace 默认测试 65 项通过、0 失败（主库 57、上报程序 6、fail-open 集成测试 2；packaged Claude roundtrip、Pi roundtrip 和专用延迟测试默认忽略）。三项均已分别运行：Claude packaged roundtrip 41/41、Pi CLI 1.12 offline roundtrip 通过、macOS Warmup 延迟样本通过。全 workspace rustfmt、前端生产构建、稳定性采样器 10 项单测和 Tauri Debug App 打包通过（48.37 MiB）。
 
 ### OpenCode 重启恢复
 
@@ -151,14 +151,15 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 
 | 检查项 | 结果 | 说明 |
 |---|---|---|
-| `cargo test --offline --workspace --locked --manifest-path src-tauri/Cargo.toml` | ✅ 默认 55 通过、0 失败 | 主库 47、`mirai-ping` 6、fail-open 集成测试 2；另 2 项需 packaged helper / 空闲机的集成与性能检查默认忽略 |
+| `cargo test --offline --workspace --locked --manifest-path src-tauri/Cargo.toml` | ✅ 默认 65 通过、0 失败 | 主库 57、`mirai-ping` 6、fail-open 集成测试 2；另 3 项 integration/perf tests 默认忽略，均已单独运行并通过 |
 | `pnpm build` | ✅ 通过 | TypeScript 严格模式与 Vite 生产构建通过 |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` | ✅ 通过 | 覆盖本轮 Rust 文件 |
-| `pnpm tauri build --debug --bundles app` | ✅ 通过 | 产出 `Mirai.app`，48.01 MiB；bundled `mirai-ping` 存在，Mirai 启动时后台 warmup |
-| Claude Code Hook 配置 | ✅ 未改动用户配置 | 当前仍是已批准安装的 8 个事件 Hook，Warmup 由 Mirai 启动时执行，不需写入新 Hook |
-| Packaged Claude Hook roundtrip | ✅ 41/41 通过 | 实际 Debug App 随包 helper；Warmup 后首事件 20.9 ms，后续 P95 10.4 ms；合成事件不代表真实 Claude 审批 |
-| OpenCode 本机只读 smoke test | ✅ 部分通过 | 本机 `v2.6.7` 的 SSE 首事件为 `server.connected`；`live_probe` 汇总 4 个 OpenCode 会话（1 Running、3 Idle），另有 1 个 Codex 进程占位；待审批为 0。2 个 TUI 可识别为 Warp、另 1 个由 Herdr Core 启动且宿主未识别，因此自动 Focus 对 OpenCode 会话 fail-closed；手动绑定已有回归测试 |
-| OpenCode / Claude Code dogfood 完整验收 | ⏳ 待测 | 20 次真实审批、多会话关联、真实允许/拒绝/失败事件、服务重启/睡眠唤醒、8 小时 CPU/内存采样及 Focus 窗口结果；当前自动化和合成事件不替代这些验收 |
+| `pnpm tauri build --debug --bundles app` | ✅ 通过 | 产出 `Mirai.app`，48.37 MiB；bundled `mirai-ping` 存在，Mirai 启动时后台 warmup |
+| Stability probe | ✅ 10 项通过 | `python3 -B -m unittest discover -s scripts -p 'test_stability_probe.py' -v` |
+| Packaged Claude Hook roundtrip | ✅ 41/41 通过 | actual packaged helper; warmup 后首次事件约 29.9 ms, subsequent P95 9.8 ms; synthetic only, not real Claude approval |
+| OpenCode 本机只读 smoke test | ✅ 部分通过 | v2.6.7 SSE 首事件 `server.connected`；只读 snapshot 采到 4 个 OpenCode sessions、0 pending approvals。Herdr-owned TUI host 未识别，Focus fail-closed |
+| Pi CLI real roundtrip | ✅ 通过 | Pi 1.12.0，offline RPC、隔离 HOME、无模型/网络；验证 session start、进程绑定和 graceful exit，不涵盖 model-backed turn 或 approvals |
+| OpenCode / Claude Code / Pi dogfood 完整验收 | ⏳ 待测 | 20 次真实审批、多会话 Focus、真实允许/拒绝/失败事件、服务重启/睡眠唤醒、8 小时 CPU/内存采样；自动化和 offline Pi roundtrip 不代表完整 Agent 支持 |
 
 ---
 
