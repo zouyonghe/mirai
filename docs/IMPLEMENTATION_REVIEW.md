@@ -41,7 +41,7 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 
 本轮也补上了旧的、精确 Mirai Hook 命令路径含 `$` 等 shell 字符时的迁移/卸载回归：识别时只解析配置字符串，不执行旧命令；新安装仍拒绝不安全的当前 helper 路径。
 
-评审基线：`feature/core-dogfood` worktree，基于 `9ed170c`；未创建提交。
+评审基线：`feature/core-dogfood`，以 `9ed170c` 的 Hook / OpenCode 重连修复为基础；本轮增加旧精确 Hook 路径迁移及手动 Focus 绑定回归，并完成本机 Hook 接收端合成事件验证。
 
 ---
 
