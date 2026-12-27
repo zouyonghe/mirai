@@ -1,5 +1,13 @@
 # Mirai 0.1.0 实现评审
 
+## macOS 首次 Hook 冷启动预热（2026-12-27）
+
+Mirai 启动时会在后台启动并回收一次随包 `mirai-ping --warmup`。Warmup 只加载 helper 后立即退出，不读 stdin、不扫描进程、不连接接收端、不发送事件；后台预热不阻塞 Agent。
+
+使用实际 Debug App helper、临时 HOME 和 port 1，20 次未预热热盘样本 P95 8.57 ms、最大 741.67 ms；同一 helper 先运行 Warmup 后，审批 Hook P95 4.48 ms、最大 4.95 ms。带 Warmup 的 packaged-helper 全链路回环（含启动 shell、Hook 接收和状态引擎）41/41 个事件通过，首个事件由原先实测 776.5 ms 降至 26.6 ms，后续 P95 9.7 ms、最大 10.3 ms。专用 ignored 延迟检查中 Warmup 后 P95 4.17 ms、最大 4.23 ms。测试无法清空 macOS 文件缓存，不能保证真正冷磁盘的绝对上限；真实 Agent 冷启动与长时行为仍需手工验收。
+
+Mirai 进程启动时会后台 Warmup，无需改动当前已安装的 8 个 Claude Hook。
+
 ## macOS Hook 延迟与会话绑定（基于 9ed170c）
 
 在 MacBookPro18,1 / macOS 27.2.1 上，原上报程序每次启动 `/bin/ps` 读取约 980 行进程信息，单测该命令 30 次耗时中位数 31.4 ms。现在用 `proc_pidinfo` 按父 PID 最多追溯 12 层，读取失败则保留已确认部分。接收端按 PID 查询共享进程快照，不再逐次复制全部进程的命令行。首个 Hook 早于首次扫描时，引擎按 Agent、PID 与启动时间补齐关联，避免重复占位和退出后审批残留。
@@ -19,7 +27,7 @@ MIRAI_PING_BIN="$PWD/src-tauri/target/debug/bundle/macos/Mirai.app/Contents/MacO
 
 ## Hook 配置保全与 OpenCode 重连复审（基于 222ff89）
 
-**两轮审查后的结果**：Rust workspace 48/48 通过（主库 43、上报程序 4、进程集成测试 1），全 workspace rustfmt、前端生产构建和 Tauri Debug App 打包通过（48.23 MiB）。Clippy 完成，有既有警告。以下模拟测试不替代真实 Agent 审批、Focus、睡眠唤醒和 8 小时自用验收。
+**两轮审查后的结果**：Rust workspace 默认测试 55 项通过、0 失败（主库 47、上报程序 6、fail-open 集成测试 2；packaged `hook_roundtrip` 与专用延迟测试默认忽略）。另单独用 packaged `mirai-ping` 执行了 `hook_roundtrip`，41/41 个事件通过。全 workspace rustfmt、前端生产构建和 Tauri Debug App 打包通过（48.01 MiB）。
 
 ### OpenCode 重启恢复
 
@@ -30,7 +38,7 @@ MIRAI_PING_BIN="$PWD/src-tauri/target/debug/bundle/macos/Mirai.app/Contents/MacO
 ### Claude Code Hook
 
 - 迁移和卸载只移除本次清空的默认分组，保留既有空分组、额外字段及同组用户命令。含 shell 展开符的路径不自动安装或认领。即使随包上报程序丢失，也能卸载精确匹配的旧配置；已在不含上报程序的临时目录验证。
-- `mirai-ping` 对读取输入、进程查询和网络请求共用 80 ms 等待预算。无效 JSON、非对象和超过 256 KiB 的输入不再转为空事件；脱敏字段不接收嵌套对象。超时或输入错误时放弃本次上报，不阻塞 Agent 等待响应。
+- `mirai-ping` 对读取输入、进程查询和网络请求在当时共用 80 ms 等待预算。无效 JSON、非对象和超过 256 KiB 的输入不再转为空事件；脱敏字段不接收嵌套对象。macOS 当前上报预算为 40 ms，其他平台仍为 80 ms；超时或输入错误时放弃本次上报，不阻塞 Agent 等待。
 
 MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本机回环测试端。每种场景 20 次，计时从创建进程到退出，P95 取排序后第 19 个值。100/100 次静默退出且返回 0，正常接收时 20/20 次鉴权正确且未转发测试 prompt。
 
@@ -42,7 +50,7 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 | 连接建立但服务端不响应 | 92.3 | 92.4 |
 | 输入管道保持打开 | 138.3 | 138.3 |
 
-80 ms 不含进程启动和调度开销。正常上报未达到建议的 P95 20 ms，首次启动和输入阻塞仍有超过 100 ms 的样本。
+当时的 80 ms 等待预算不含进程启动和调度开销。以下历史测量中，正常上报未达到建议的 P95 20 ms，首次启动和输入阻塞有超过 100 ms 的样本；当前 macOS 40 ms 预算与 Warmup 结果见文首记录。
 
 ---
 
@@ -54,7 +62,7 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 
 仍有 **2 项 P0 级真机验收阻塞**，暂无待修复的 P1 代码问题：
 - **OpenCode dogfood**：本机真实 SSE / 快照链路可用；待验收 20 次审批、多会话 Focus、睡眠唤醒/服务重启与 8 小时稳定性；
-- **Claude Code dogfood**：8 个 Mirai Hook 已安全安装且保留既有用户 Hook；已验证本机接收端响应合成 `SessionStart` / `SessionEnd`，真实 Claude Code 工具审批、拒绝、失败和宿主 Focus 仍待验收。
+- **Claude Code dogfood**：目前已安装 8 个 Mirai Hook 并保留既有用户 Hook；本轮无需更新 Hook 配置。已验证本机接收端响应合成 `SessionStart` / `SessionEnd`，真实 Claude Code 工具审批、拒绝、失败和宿主 Focus 仍待验收。
 
 本轮也补上了旧的、精确 Mirai Hook 命令路径含 `$` 等 shell 字符时的迁移/卸载回归：识别时只解析配置字符串，不执行旧命令；新安装仍拒绝不安全的当前 helper 路径。
 
@@ -143,12 +151,13 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 
 | 检查项 | 结果 | 说明 |
 |---|---|---|
-| `cargo test --offline --workspace --locked --manifest-path src-tauri/Cargo.toml` | ✅ 48 通过，0 失败 | `mirai_lib` 43 项 + `mirai-ping` 4 项 + fail-open 集成测试 1 项；含 OpenCode 重启恢复、手动 Focus 绑定和旧的精确 Hook 路径迁移回归 |
+| `cargo test --offline --workspace --locked --manifest-path src-tauri/Cargo.toml` | ✅ 默认 55 通过、0 失败 | 主库 47、`mirai-ping` 6、fail-open 集成测试 2；另 2 项需 packaged helper / 空闲机的集成与性能检查默认忽略 |
 | `pnpm build` | ✅ 通过 | TypeScript 严格模式与 Vite 生产构建通过 |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` | ✅ 通过 | 覆盖本轮 Rust 文件 |
-| `pnpm tauri build --debug --bundles app` | ✅ 通过 | worktree 产出 `Mirai.app`，48.23 MiB；确认 bundled `mirai-ping` 存在 |
+| `pnpm tauri build --debug --bundles app` | ✅ 通过 | 产出 `Mirai.app`，48.01 MiB；bundled `mirai-ping` 存在，Mirai 启动时后台 warmup |
+| Claude Code Hook 配置 | ✅ 未改动用户配置 | 当前仍是已批准安装的 8 个事件 Hook，Warmup 由 Mirai 启动时执行，不需写入新 Hook |
+| Packaged Claude Hook roundtrip | ✅ 41/41 通过 | 实际 Debug App 随包 helper；Warmup 后首事件 20.9 ms，后续 P95 10.4 ms；合成事件不代表真实 Claude 审批 |
 | OpenCode 本机只读 smoke test | ✅ 部分通过 | 本机 `v2.6.7` 的 SSE 首事件为 `server.connected`；`live_probe` 汇总 4 个 OpenCode 会话（1 Running、3 Idle），另有 1 个 Codex 进程占位；待审批为 0。2 个 TUI 可识别为 Warp、另 1 个由 Herdr Core 启动且宿主未识别，因此自动 Focus 对 OpenCode 会话 fail-closed；手动绑定已有回归测试 |
-| Claude Code Hook 安装与本机接收端 | ✅ 基础验证通过 | Hash 校验后新增 8 个事件 Hook；保留 2 个既有用户 Hook；`settings.json` 仍是有效 JSON；最新备份权限 `0600`；合成 `SessionStart` / `SessionEnd` 均收到 HTTP 200。未触发真实 Claude 工具审批 |
 | OpenCode / Claude Code dogfood 完整验收 | ⏳ 待测 | 20 次真实审批、多会话关联、真实允许/拒绝/失败事件、服务重启/睡眠唤醒、8 小时 CPU/内存采样及 Focus 窗口结果；当前自动化和合成事件不替代这些验收 |
 
 ---

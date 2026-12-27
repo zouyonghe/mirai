@@ -26,9 +26,15 @@ struct HookEnvelope {
     payload: serde_json::Value,
 }
 
+#[cfg(target_os = "macos")]
+const REPORT_TIMEOUT: Duration = Duration::from_millis(40);
+#[cfg(not(target_os = "macos"))]
 const REPORT_TIMEOUT: Duration = Duration::from_millis(80);
 
 fn main() {
+    if env::args().any(|arg| arg == "--warmup") {
+        return;
+    }
     // Bound the entire hook, including stdin and ancestor lookup. Never join a stalled worker.
     let (done, finished) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().spawn(move || {

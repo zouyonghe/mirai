@@ -51,6 +51,20 @@ async fn claude_fixture() {
     start_hook_server(tx, probe.clone()).await.unwrap();
     let mut engine = StateEngine::new();
     let mut times = Vec::new();
+    let warmed = Command::new(&bin)
+        .args([
+            "--agent",
+            "claude_code",
+            "--event",
+            "SessionStart",
+            "--warmup",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(warmed.status.success());
+    assert!(warmed.stdout.is_empty() && warmed.stderr.is_empty());
+    assert!(rx.is_empty());
     for i in 0..41 {
         let event = match i {
             40 => "SessionEnd",
