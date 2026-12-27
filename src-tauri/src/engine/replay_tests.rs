@@ -971,9 +971,30 @@ fn p0_2_and_p1_1_shared_server_tuis_and_cross_host_honesty() {
 
 #[test]
 fn p0_4_and_p1_2_separate_clocks_exited_tombstone_and_gc() {
+    replay_claude_exit(ScanOrder::BeforeHook);
+}
+
+#[test]
+fn claude_hook_before_first_scan_binds_once_and_clears_on_exit() {
+    replay_claude_exit(ScanOrder::AfterHook);
+}
+
+#[test]
+fn claude_exit_before_first_scan_clears_hook_approval() {
+    replay_claude_exit(ScanOrder::NoHeartbeat);
+}
+
+#[derive(PartialEq)]
+enum ScanOrder {
+    BeforeHook,
+    AfterHook,
+    NoHeartbeat,
+}
+
+fn replay_claude_exit(scan: ScanOrder) {
     let mut engine = StateEngine::new();
 
-    engine.apply(NormalizedEvent::ProcessHeartbeat {
+    let heartbeat = NormalizedEvent::ProcessHeartbeat {
         agent_type: AgentType::ClaudeCode,
         role: ProcessRole::StandaloneAgent,
         pid: 4242,
@@ -982,7 +1003,10 @@ fn p0_4_and_p1_2_separate_clocks_exited_tombstone_and_gc() {
         git_branch: Some("main".into()),
         window_ref: iterm_l1(),
         seen_at: 10_002,
-    });
+    };
+    if scan == ScanOrder::BeforeHook {
+        engine.apply(heartbeat.clone());
+    }
 
     let notifs = engine.apply(NormalizedEvent::ApprovalAsked {
         agent_type: AgentType::ClaudeCode,
@@ -1004,7 +1028,16 @@ fn p0_4_and_p1_2_separate_clocks_exited_tombstone_and_gc() {
         server_id: None,
     });
     assert_eq!(notifs.len(), 1);
-    assert_eq!(engine.snapshot(10_004).pending_approval_requests, 1);
+    if scan == ScanOrder::AfterHook {
+        engine.apply(heartbeat);
+    }
+    let live = engine.snapshot(10_004);
+    assert_eq!(live.total_sessions, 1);
+    assert!(!live.sessions[0].is_placeholder);
+    if scan != ScanOrder::NoHeartbeat {
+        assert_eq!(live.sessions[0].window_ref, iterm_l1());
+    }
+    assert_eq!(live.pending_approval_requests, 1);
 
     engine.tick(10_004 + 600_000);
     assert_eq!(engine.snapshot(610_004).pending_approval_requests, 1);

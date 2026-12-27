@@ -127,7 +127,16 @@ impl StateEngine {
                         exited_at: None,
                         last_seen_at: seen_at,
                         window_ref: window_ref.clone(),
-                        attached_session_keys: Vec::new(),
+                        // A hook can identify the exact process before its first scan.
+                        attached_session_keys: self
+                            .sessions
+                            .values()
+                            .filter(|s| {
+                                s.agent_type == agent_type
+                                    && s.process_key.as_deref() == Some(&pkey)
+                            })
+                            .map(|s| s.session_key.clone())
+                            .collect(),
                     });
                 entry.alive = true;
                 entry.last_seen_at = entry.last_seen_at.max(seen_at);
@@ -150,40 +159,24 @@ impl StateEngine {
                 let pkey = Self::process_key(pid, started_at);
                 self.record_exited_tombstone(&pkey);
 
-                let attached_sessions = if let Some(proc_inst) = self.processes.get_mut(&pkey) {
+                if let Some(proc_inst) = self.processes.get_mut(&pkey) {
                     proc_inst.alive = false;
                     proc_inst.exited_at = Some(exited_at);
-                    proc_inst.attached_session_keys.clone()
-                } else {
-                    Vec::new()
-                };
+                }
 
                 self.window_bindings
                     .retain(|_, b| b.manual || b.process_key.as_deref() != Some(pkey.as_str()));
 
-                for skey in attached_sessions {
-                    if let Some(sess) = self.sessions.get_mut(&skey) {
-                        if sess.process_key.as_deref() == Some(pkey.as_str()) {
-                            sess.execution_status = ExecutionStatus::Exited;
-                            sess.last_state_at = sess.last_state_at.max(exited_at);
-                            for req in sess.approvals.values_mut() {
-                                if req.state == ApprovalState::Pending
-                                    || req.state == ApprovalState::Uncertain
-                                {
-                                    req.state = ApprovalState::Cancelled;
-                                    req.updated_at = exited_at;
-                                }
-                            }
-                            let ids: Vec<String> = sess.approvals.keys().cloned().collect();
-                            for id in ids {
-                                push_bounded(
-                                    &mut sess.resolved_approvals,
-                                    id,
-                                    MAX_RESOLVED_APPROVALS,
-                                );
-                            }
-                            sess.approvals.clear();
-                        }
+                // A short-lived agent can exit after a hook but before its first heartbeat.
+                for sess in self
+                    .sessions
+                    .values_mut()
+                    .filter(|s| s.process_key.as_deref() == Some(&pkey))
+                {
+                    sess.execution_status = ExecutionStatus::Exited;
+                    sess.last_state_at = sess.last_state_at.max(exited_at);
+                    for id in std::mem::take(&mut sess.approvals).into_keys() {
+                        push_bounded(&mut sess.resolved_approvals, id, MAX_RESOLVED_APPROVALS);
                     }
                 }
             }

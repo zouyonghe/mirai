@@ -3,6 +3,7 @@ use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+#[cfg(not(target_os = "macos"))]
 use std::process::Command;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ struct HookEnvelope {
 const REPORT_TIMEOUT: Duration = Duration::from_millis(80);
 
 fn main() {
-    // Bound the entire hook, including stdin and ps. Never join a stalled worker.
+    // Bound the entire hook, including stdin and ancestor lookup. Never join a stalled worker.
     let (done, finished) = std::sync::mpsc::channel();
     let _ = std::thread::Builder::new().spawn(move || {
         let _ = run();
@@ -129,7 +130,35 @@ fn read_hook_stdin<R: Read>(reader: R, is_terminal: bool) -> io::Result<serde_js
     Ok(payload)
 }
 
-fn process_ancestors(mut pid: u32) -> Vec<u32> {
+#[cfg(target_os = "macos")]
+fn parent_pid(pid: u32) -> Option<u32> {
+    let pid = libc::pid_t::try_from(pid).ok()?;
+    let mut info = std::mem::MaybeUninit::<libc::proc_bsdshortinfo>::uninit();
+    let size = std::mem::size_of_val(&info) as libc::c_int;
+    // SAFETY: the flavor matches the writable buffer. Only read a complete record.
+    let info = unsafe {
+        let bytes = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDT_SHORTBSDINFO,
+            0,
+            info.as_mut_ptr().cast(),
+            size,
+        );
+        if bytes != size {
+            return None;
+        }
+        info.assume_init()
+    };
+    (info.pbsi_pid == pid as u32).then_some(info.pbsi_ppid)
+}
+
+#[cfg(target_os = "macos")]
+fn process_ancestors(pid: u32) -> Vec<u32> {
+    walk_ancestors(pid, parent_pid)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn process_ancestors(pid: u32) -> Vec<u32> {
     let Ok(output) = Command::new("/bin/ps")
         .args(["-axo", "pid=,ppid="])
         .output()
@@ -146,16 +175,18 @@ fn process_ancestors(mut pid: u32) -> Vec<u32> {
             Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
         })
         .collect();
-    let mut ancestors = Vec::new();
-    for _ in 0..12 {
-        if pid <= 1 || ancestors.contains(&pid) {
+    walk_ancestors(pid, |pid| parents.get(&pid).copied())
+}
+
+fn walk_ancestors(mut pid: u32, mut parent: impl FnMut(u32) -> Option<u32>) -> Vec<u32> {
+    let mut ancestors = Vec::with_capacity(12);
+    while pid > 1 && !ancestors.contains(&pid) {
+        ancestors.push(pid);
+        if ancestors.len() == 12 {
             break;
         }
-        ancestors.push(pid);
-        let Some(parent_pid) = parents.get(&pid) else {
-            break;
-        };
-        pid = *parent_pid;
+        let Some(next) = parent(pid) else { break };
+        pid = next;
     }
     ancestors
 }
@@ -183,13 +214,8 @@ fn sanitize_payload(v: &serde_json::Value) -> serde_json::Value {
 
 #[cfg(unix)]
 fn get_ppid() -> u32 {
-    unsafe { libc_getppid() as u32 }
-}
-
-#[cfg(unix)]
-extern "C" {
-    #[link_name = "getppid"]
-    fn libc_getppid() -> i32;
+    // SAFETY: getppid takes no arguments and has no caller preconditions.
+    unsafe { libc::getppid() as u32 }
 }
 
 #[cfg(not(unix))]
@@ -241,6 +267,28 @@ mod tests {
         assert!(read_hook_stdin(&input[..], false).is_ok());
         input.push(b'!');
         assert!(read_hook_stdin(&input[..], false).is_err());
+    }
+
+    #[test]
+    fn ancestor_lookup_stops_on_cycles_missing_parents_and_depth_limit() {
+        assert!(walk_ancestors(1, |_| panic!("queried init")).is_empty());
+        assert_eq!(walk_ancestors(9, |_| None), vec![9]);
+        assert_eq!(walk_ancestors(9, |pid| Some(17 - pid)), vec![9, 8]);
+        assert_eq!(walk_ancestors(3, |pid| Some(pid - 1)), vec![3, 2]);
+        let mut calls = 0;
+        let chain = walk_ancestors(100, |pid| {
+            calls += 1;
+            Some(pid - 1)
+        });
+        assert_eq!(chain.len(), 12);
+        assert_eq!(calls, 11);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_parent_lookup_matches_getppid() {
+        assert_eq!(parent_pid(std::process::id()), Some(get_ppid()));
+        assert_eq!(parent_pid(u32::MAX), None);
     }
 
     #[test]

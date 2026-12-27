@@ -1,5 +1,5 @@
 use crate::engine::model::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,39 +32,21 @@ impl ProcessProbe {
         let mut events = Vec::new();
         let mut current_alive: HashSet<(u32, u64)> = HashSet::new();
 
-        // Build parent lookup map for host app resolution
-        let parent_map: HashMap<u32, (Option<u32>, String, String, String)> = self
-            .sys
-            .processes()
-            .iter()
-            .map(|(pid, proc)| {
-                let ppid = proc.parent().map(|p| p.as_u32());
-                let name = proc.name().to_string_lossy().to_string();
-                let exe = proc
-                    .exe()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let cmd = proc
-                    .cmd()
-                    .iter()
-                    .map(|arg| arg.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                (pid.as_u32(), (ppid, name, exe, cmd))
-            })
-            .collect();
-
         for (pid, proc) in self.sys.processes() {
-            let Some((agent_type, role)) = classify_process(proc) else {
-                continue;
-            };
             let pid_u32 = pid.as_u32();
             let started_at = proc.start_time().saturating_mul(1000);
+            let Some((agent_type, role)) = classify_process(proc) else {
+                // A classification miss is not evidence of a tracked process exiting.
+                if self.known_alive.contains(&(pid_u32, started_at)) {
+                    current_alive.insert((pid_u32, started_at));
+                }
+                continue;
+            };
             current_alive.insert((pid_u32, started_at));
 
             let cwd = proc.cwd().map(|p| p.to_string_lossy().to_string());
             let git_branch = cwd.as_deref().and_then(read_git_branch);
-            let window_ref = resolve_host_window(pid_u32, &parent_map);
+            let window_ref = resolve_host_window(pid_u32, |pid| process_info(&self.sys, pid));
 
             events.push(NormalizedEvent::ProcessHeartbeat {
                 agent_type,
@@ -103,60 +85,17 @@ impl ProcessProbe {
                 .with_cmd(UpdateKind::OnlyIfNotSet)
                 .with_exe(UpdateKind::OnlyIfNotSet),
         );
-        let parent_map: HashMap<u32, (Option<u32>, String, String, String)> = self
-            .sys
-            .processes()
-            .iter()
-            .map(|(p, proc)| {
-                (
-                    p.as_u32(),
-                    (
-                        proc.parent().map(|pp| pp.as_u32()),
-                        proc.name().to_string_lossy().to_string(),
-                        proc.exe()
-                            .map(|e| e.to_string_lossy().to_string())
-                            .unwrap_or_default(),
-                        proc.cmd()
-                            .iter()
-                            .map(|arg| arg.to_string_lossy())
-                            .collect::<Vec<_>>()
-                            .join(" "),
-                    ),
-                )
-            })
-            .collect();
-
         let proc = self.sys.process(pid)?;
         let started_at = proc.start_time().saturating_mul(1000);
-        let wref = resolve_host_window(pid_u32, &parent_map);
+        let wref = resolve_host_window(pid_u32, |pid| process_info(&self.sys, pid));
         Some((started_at, wref))
     }
 
     pub fn lookup_hook_pid_info(&mut self, ancestor_pids: &[u32]) -> Option<(u32, u64, WindowRef)> {
-        let find = |sys: &System| {
-            let parent_map: HashMap<u32, (Option<u32>, String, String, String)> = sys
-                .processes()
-                .iter()
-                .map(|(pid, proc)| {
-                    (
-                        pid.as_u32(),
-                        (
-                            proc.parent().map(|parent| parent.as_u32()),
-                            proc.name().to_string_lossy().to_string(),
-                            proc.exe()
-                                .map(|exe| exe.to_string_lossy().to_string())
-                                .unwrap_or_default(),
-                            proc.cmd()
-                                .iter()
-                                .map(|arg| arg.to_string_lossy())
-                                .collect::<Vec<_>>()
-                                .join(" "),
-                        ),
-                    )
-                })
-                .collect();
-            resolve_hook_process(ancestor_pids, &parent_map)
-        };
+        if ancestor_pids.is_empty() {
+            return None;
+        }
+        let find = |sys: &System| resolve_hook_process(ancestor_pids, |pid| process_info(sys, pid));
         let mut found = find(&self.sys);
         if found.is_none() {
             self.sys.refresh_processes_specifics(
@@ -170,7 +109,9 @@ impl ProcessProbe {
         }
         let (pid, window_ref) = found?;
         let process = self.sys.process(Pid::from_u32(pid))?;
-        Some((pid, process.start_time().saturating_mul(1000), window_ref))
+        let started_at = process.start_time().saturating_mul(1000);
+        self.known_alive.insert((pid, started_at));
+        Some((pid, started_at, window_ref))
     }
 }
 
@@ -188,8 +129,11 @@ pub fn classify_process(proc: &Process) -> Option<(AgentType, ProcessRole)> {
         .collect::<Vec<_>>()
         .join(" ");
 
-    // Ignore our own Mirai processes and helper apps
-    if name.contains("mirai") || exe.contains("mirai") {
+    // A real agent may live under a directory named "mirai".
+    if matches!(
+        name.as_str(),
+        "mirai" | "mirai-ping" | "mirai.exe" | "mirai-ping.exe"
+    ) {
         return None;
     }
     if exe.contains("antigravity") || cmd_str.contains("antigravity") {
@@ -240,10 +184,35 @@ pub fn classify_process(proc: &Process) -> Option<(AgentType, ProcessRole)> {
     None
 }
 
-fn resolve_host_window(
-    start_pid: u32,
-    parent_map: &HashMap<u32, (Option<u32>, String, String, String)>,
-) -> WindowRef {
+// Read only the requested PID from the shared process snapshot, not every command line.
+struct ProcessInfo {
+    parent: Option<u32>,
+    name: String,
+    exe: String,
+    claude_node: bool,
+}
+
+fn process_info(sys: &System, pid: u32) -> Option<ProcessInfo> {
+    let process = sys.process(Pid::from_u32(pid))?;
+    let name = process.name().to_string_lossy().to_lowercase();
+    let claude_node = name == "node"
+        && process.cmd().iter().any(|arg| {
+            arg.to_string_lossy()
+                .to_lowercase()
+                .contains("@anthropic-ai/claude-code")
+        });
+    Some(ProcessInfo {
+        parent: process.parent().map(|pid| pid.as_u32()),
+        name,
+        exe: process
+            .exe()
+            .map(|exe| exe.to_string_lossy().to_lowercase())
+            .unwrap_or_default(),
+        claude_node,
+    })
+}
+
+fn resolve_host_window(start_pid: u32, lookup: impl Fn(u32) -> Option<ProcessInfo>) -> WindowRef {
     let mut cur = Some(start_pid);
     let mut depth = 0;
 
@@ -253,12 +222,11 @@ fn resolve_host_window(
         }
         depth += 1;
 
-        let Some((ppid, name, exe, _)) = parent_map.get(&pid) else {
+        let Some(info) = lookup(pid) else {
             break;
         };
-
-        let low_name = name.to_lowercase();
-        let low_exe = exe.to_lowercase();
+        let low_name = info.name;
+        let low_exe = info.exe;
 
         if low_exe.contains("warp.app") || low_name == "warp" {
             return WindowRef {
@@ -331,7 +299,7 @@ fn resolve_host_window(
             };
         }
 
-        cur = *ppid;
+        cur = info.parent;
         if cur == Some(pid) || cur == Some(0) || cur == Some(1) {
             break;
         }
@@ -342,17 +310,12 @@ fn resolve_host_window(
 
 fn resolve_hook_process(
     ancestor_pids: &[u32],
-    parent_map: &HashMap<u32, (Option<u32>, String, String, String)>,
+    lookup: impl Fn(u32) -> Option<ProcessInfo>,
 ) -> Option<(u32, WindowRef)> {
-    ancestor_pids.iter().find_map(|pid| {
-        let (_, name, exe, cmd) = parent_map.get(pid)?;
-        let name = name.to_lowercase();
-        let exe = exe.to_lowercase();
-        let cmd = cmd.to_lowercase();
-        let is_claude = name == "claude"
-            || exe.ends_with("/claude")
-            || (name == "node" && cmd.contains("@anthropic-ai/claude-code"));
-        is_claude.then(|| (*pid, resolve_host_window(*pid, parent_map)))
+    ancestor_pids.iter().find_map(|&pid| {
+        let info = lookup(pid)?;
+        let is_claude = info.name == "claude" || info.exe.ends_with("/claude") || info.claude_node;
+        is_claude.then(|| (pid, resolve_host_window(pid, &lookup)))
     })
 }
 
@@ -394,52 +357,71 @@ fn parse_head_file(head_path: &Path) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod hook_process_tests {
-    use super::*;
-
-    #[test]
-    fn resolves_claude_ancestor_and_host_instead_of_transient_shell() {
-        let parents = HashMap::from([
-            (
-                500,
-                (
-                    Some(400),
-                    "sh".into(),
-                    "/bin/sh".into(),
-                    "sh -c hook".into(),
-                ),
-            ),
-            (
-                400,
-                (
-                    Some(300),
-                    "claude".into(),
-                    "/usr/local/bin/claude".into(),
-                    "claude".into(),
-                ),
-            ),
-            (
-                300,
-                (
-                    Some(200),
-                    "iTerm2".into(),
-                    "/Applications/iTerm.app/iTerm2".into(),
-                    "".into(),
-                ),
-            ),
-        ]);
-
-        let found = resolve_hook_process(&[500, 400, 300], &parents).unwrap();
-        assert_eq!(found.0, 400);
-        assert_eq!(found.1.level, FocusLevel::L2);
-        assert_eq!(found.1.app_name.as_deref(), Some("iTerm2"));
-    }
-}
-
 pub fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+#[cfg(test)]
+mod hook_process_tests {
+    use super::*;
+
+    #[test]
+    fn missing_hook_ancestors_do_not_trigger_a_full_scan() {
+        let mut probe = ProcessProbe::new();
+        assert!(probe.lookup_hook_pid_info(&[]).is_none());
+        assert!(probe.sys.processes().is_empty());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn hook_only_process_exits_before_first_scan() {
+        let dir = std::env::temp_dir().join(format!(
+            "mirai-probe-{}-{}",
+            std::process::id(),
+            now_millis()
+        ));
+        fs::create_dir(&dir).unwrap();
+        let fixture = dir.join("claude");
+        fs::copy("/bin/sleep", &fixture).unwrap();
+        let mut child = std::process::Command::new(fixture)
+            .arg("10")
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let mut probe = ProcessProbe::new();
+        let found = probe.lookup_hook_pid_info(&[pid]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        let (_, start, _) = found.expect("fixture not identified");
+        assert!(probe.scan().iter().any(|event| matches!(event,
+            NormalizedEvent::ProcessExited { pid: exited, started_at, .. }
+                if *exited == pid && *started_at == start
+        )));
+    }
+
+    #[test]
+    fn resolves_claude_ancestor_and_host_instead_of_transient_shell() {
+        let found = resolve_hook_process(&[500, 400, 300], |pid| {
+            let (parent, name) = match pid {
+                500 => (400, "sh"),
+                400 => (300, "claude"),
+                300 => (200, "iterm2"),
+                _ => panic!("unexpected lookup for pid {pid}"),
+            };
+            Some(ProcessInfo {
+                parent: Some(parent),
+                name: name.into(),
+                exe: String::new(),
+                claude_node: false,
+            })
+        })
+        .unwrap();
+        assert_eq!(found.0, 400);
+        assert_eq!(found.1.level, FocusLevel::L2);
+        assert_eq!(found.1.app_name.as_deref(), Some("iTerm2"));
+    }
 }
