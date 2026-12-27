@@ -2,25 +2,26 @@
   <img src="src-tauri/icons/128x128.png" width="80" alt="">
 </p>
 <h1 align="center">Mirai</h1>
-<p align="center"><strong>在 macOS 菜单栏看一眼，就知道哪个 AI 编程会话在等你审批。</strong></p>
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+<p align="center"><strong>See which coding agent needs your approval from the macOS menu bar.</strong></p>
 <p align="center">
-  <a href="#快速开始">快速开始</a> ·
-  <a href="#接入会话">接入会话</a> ·
-  <a href="#常见问题">常见问题</a> ·
-  <a href="#参与开发">参与开发</a>
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#connect-your-agents">Connect your agents</a> ·
+  <a href="#troubleshooting">Troubleshooting</a> ·
+  <a href="#development">Development</a>
 </p>
 
-同时跑着几个 OpenCode 和 Claude Code 任务时，按 <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>M</kbd> 打开 Mirai。面板按项目和 Git 分支列出会话，把需要你处理的请求放进「待审批队列」。
+Running several OpenCode and Claude Code sessions at once? Press <kbd>⌃</kbd> + <kbd>⌘</kbd> + <kbd>M</kbd> to see each session’s project, Git branch, and status. The **Attention Queue** shows requests waiting for your decision.
 
 <p align="center">
-  <img src="docs/mirai-demo.png" width="372" alt="Mirai 演示面板：mirai 等待批准运行 cargo test，api-server 正在工作，docs 已完成">
+  <img src="docs/mirai-demo.png" width="372" alt="Mirai demo: mirai is waiting for permission to run cargo test, api-server is working, and docs has finished">
 </p>
 
-上图使用演示数据。`mirai` 正在等你确认能否运行 `cargo test`。点「切回」（Focus）尝试唤起对应的终端应用，在原会话里检查命令并决定是否允许。**Mirai 只做提醒，不会代你批准请求。**
+In this demo, `mirai` is waiting for permission to run `cargo test`. Click **Focus** to bring the terminal app forward, then review the command in the original session. **Mirai never approves requests for you.**
 
-## 快速开始
+## Quick start
 
-在 macOS 上准备好 Node.js、pnpm、Rust 和 Xcode 命令行工具。环境配置见 [Tauri 开发前置条件](https://v2.tauri.app/start/prerequisites/)。
+On macOS, install Node.js, pnpm, Rust, and the Xcode Command Line Tools. See [Tauri’s prerequisites](https://v2.tauri.app/start/prerequisites/) for setup instructions.
 
 ```sh
 git clone https://github.com/zouyonghe/mirai.git
@@ -29,48 +30,48 @@ pnpm install --frozen-lockfile
 pnpm tauri dev
 ```
 
-启动后，点击菜单栏中的 Mirai 图标或按 `⌃⌘M` 打开面板。启动一个本地 Agent 会话，再查看「实时会话」。
+Click the Mirai menu bar icon or press `⌃⌘M` to open the panel. Start a local agent session and look for it under **Live Sessions**.
 
-**只想看看界面？** 安装前端依赖后，运行 `pnpm dev`，打开 [localhost:1420](http://localhost:1420)。浏览器使用内置演示数据，无需 Rust 或正在运行的 Agent。切换到桌面版前，先按 `Ctrl+C` 停止预览，释放端口。
+**Want to preview the interface first?** After installing the frontend dependencies, run `pnpm dev` and open [localhost:1420](http://localhost:1420). The browser preview uses sample data, so you can try it without Rust or a running agent. Press `Ctrl+C` to free the port before starting the desktop app.
 
-## 接入会话
+## Connect your agents
 
-| 来源 | 如何接入 | 能看到什么 |
+| Agent | Setup | What you’ll see |
 | --- | --- | --- |
-| OpenCode | 启动本地服务，Mirai 自动读取 `~/.local/state/opencode/service.json`，以只读方式连接 | 会话状态、待审批请求和连接状态 |
-| Claude Code | 开启「自动监测」即可发现进程；要接收事件，按下方步骤安装 Hook | 未安装时仅显示进程；接入后可接收工具调用和审批事件 |
+| OpenCode | Start the local service. Mirai reads `~/.local/state/opencode/service.json` and connects in read-only mode. | Session status, pending approvals, and connection health |
+| Claude Code | Enable **Auto Watch** to discover processes. Install the hooks below for session events. | Process presence by default, plus tool calls and approval events with hooks installed |
 
-### 安装 Claude Code Hook
+### Install Claude Code hooks
 
-1. 打开「接入 Hook」（Sync Hooks），查看对 `~/.claude/settings.json` 的修改预览。
-2. 确认后点「备份并安装」。已有配置会备份到 `~/.mirai/backups/`，其他 Hook 会保留。
-3. 启动新的 Claude Code 会话，触发一次工具调用，查看面板中的状态变化。需要撤销时，在同一面板卸载 Mirai Hook。
+1. Open **Sync Hooks** and review the proposed changes to `~/.claude/settings.json`.
+2. Select **Backup & Install**. Mirai backs up existing settings to `~/.mirai/backups/` and preserves other hooks.
+3. Start a new Claude Code session and trigger a tool call. Watch the session status change in Mirai. You can remove Mirai’s hooks from the same panel.
 
-Mirai 将偏好设置保存在 `~/.mirai/settings.json`。共享屏幕或担心通知泄露项目名时，可在设置中开启「锁屏隐私脱敏」，隐藏系统通知里的项目名和工具细节。
+Mirai stores preferences in `~/.mirai/settings.json`. Enable **Lock-Screen Privacy** in **Settings** to hide project names and tool details in system notifications.
 
-## 常见问题
+## Troubleshooting
 
-**看到了会话，为什么没有审批详情？** 进程扫描只能确认程序在运行。Claude Code 显示「仅进程发现」时，检查 Hook 是否已安装；OpenCode 离线时，检查本地服务是否运行、服务发现文件是否存在。请勿公开粘贴该文件内容，其中可能包含连接凭据。
+**Why can I see a session but no approval details?** Process discovery only confirms that an agent is running. If Claude Code shows **Process only**, check the hook installation. If OpenCode is offline, check that its local service is running and the service file exists. Keep the file private: it may contain connection credentials.
 
-**点「切回」后，为什么还要找标签页？** Mirai 可能只能唤起终端应用。请按项目名和分支核对目标会话，尤其是同一终端中开了多个标签页时。
+**Why do I still need to find the right tab after clicking Focus?** Mirai may only be able to activate the terminal app. Check the project and branch before responding, especially when several sessions share a window.
 
 > [!IMPORTANT]
-> 如果面板显示「等待重新同步」或「审批状态待确认」，请直接检查原终端。OpenCode 在系统唤醒、服务重启后的恢复，以及 Claude Code 的会话去重和窗口切换仍待真机验收。详见[实现评审](docs/IMPLEMENTATION_REVIEW.md)。
+> If Mirai is reconnecting or an approval status is uncertain, check the original terminal. OpenCode recovery after sleep or service restarts, Claude Code session deduplication, and terminal focus still need testing on real devices. See the [implementation review](docs/IMPLEMENTATION_REVIEW.md) (Chinese).
 
-## 参与开发
+## Development
 
-[`src-tauri/src/probes/`](src-tauri/src/probes/) 采集本地进程、OpenCode 事件流和 Claude Code Hook 事件。[Rust 状态引擎](src-tauri/src/engine/) 将它们合并为会话快照，由 [React 面板](src/App.tsx) 展示。设计取舍见[设计文档](docs/DESIGN.md)。
+The [probes](src-tauri/src/probes/) collect local process information, OpenCode events, and Claude Code hook events. The [Rust engine](src-tauri/src/engine/) combines them into session snapshots for the [React panel](src/App.tsx). See the [design notes](docs/DESIGN.md) (Chinese) for details.
 
 ```sh
-# 检查 TypeScript 并构建前端
+# Type-check and build the frontend
 pnpm build
 
-# 首次单独运行 Rust 测试前，先构建 Hook 上报程序
+# Prepare the hook helper before running Rust tests directly
 bash scripts/build-ping.sh debug
 cargo test --workspace --locked --manifest-path src-tauri/Cargo.toml
 
-# 打包 macOS 调试应用
+# Build a debug app for macOS
 pnpm tauri build --debug --bundles app
 ```
 
-反馈问题时，请附上 macOS 和 Agent 版本、复现步骤、面板状态及终端实际状态。分享截图前请遮住私有项目名、路径和命令参数。
+When reporting a problem, include your macOS and agent versions, steps to reproduce it, and what you saw in Mirai and the terminal. Redact private project names, paths, and command arguments from screenshots.
