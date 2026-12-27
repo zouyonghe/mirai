@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+dist/
+target/
+src-tauri/target/
+src-tauri/binaries/
+
+# OS / Editor
+.DS_Store
+*.log
+.vscode/
+.idea/
+
+# Local runtime / backups
+.mirai/
+*.local
+docs/plans/

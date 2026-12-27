@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --mirai-shell: rgba(20, 22, 28, 0.92);
+  --mirai-tile: rgba(255, 255, 255, 0.055);
+  --mirai-tile-hover: rgba(255, 255, 255, 0.09);
+  --mirai-border: rgba(255, 255, 255, 0.095);
+  --mirai-well: rgba(0, 0, 0, 0.28);
+  --mirai-blue: #0a84ff;
+  --mirai-amber: #ff9f0a;
+  --mirai-green: #30d158;
+  --mirai-red: #ff453a;
+  --mirai-purple: #bf5af2;
+  --mirai-cyan: #32d7ee;
+  --mirai-muted: rgba(255, 255, 255, 0.52);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI Variable", Inter, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+.mirai-shell {
+  background: rgba(21, 23, 29, 0.94);
+  backdrop-filter: blur(32px) saturate(160%);
+  -webkit-backdrop-filter: blur(32px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.mirai-tile {
+  background: var(--mirai-tile);
+  border: 1px solid var(--mirai-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+
+.mirai-well {
+  background: var(--mirai-well);
+  border: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+/* Custom thin dark scrollbar for live sessions */
+.mirai-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.mirai-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.mirai-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 999px;
+}
+
+@keyframes mirai-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.88); }
+}
+
+.animate-mirai-pulse {
+  animation: mirai-pulse 1.6s ease-in-out infinite;
+}
