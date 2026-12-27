@@ -19,7 +19,7 @@ MIRAI_PING_BIN="$PWD/src-tauri/target/debug/bundle/macos/Mirai.app/Contents/MacO
 
 ## Hook 配置保全与 OpenCode 重连复审（基于 222ff89）
 
-**两轮审查后的结果**：Rust workspace 46/46 通过（主库 41、上报程序 4、进程集成测试 1），全 workspace rustfmt、前端生产构建和 Tauri Debug App 打包通过（48.20 MiB）。Clippy 完成，有既有警告。以下模拟测试不替代真实 Agent 审批、Focus、睡眠唤醒和 8 小时自用验收。
+**两轮审查后的结果**：Rust workspace 48/48 通过（主库 43、上报程序 4、进程集成测试 1），全 workspace rustfmt、前端生产构建和 Tauri Debug App 打包通过（48.23 MiB）。Clippy 完成，有既有警告。以下模拟测试不替代真实 Agent 审批、Focus、睡眠唤醒和 8 小时自用验收。
 
 ### OpenCode 重启恢复
 
@@ -50,13 +50,15 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 
 ## 第二轮结论（更新）：P0-1 至 P0-4 与 P1-1 至 P1-5 的代码修复/自动化回归已完成，仍有 2 项 P0 真机验收阻塞
 
-**总体判断**：首轮评审问题已有回归覆盖。第二轮 P0-1 至 P0-4 与 P1-1 至 P1-5 均有代码修复和自动化覆盖；最新全量 Rust workspace 测试 `34/34` 通过，`pnpm build`、rustfmt 与 Tauri Debug App 打包通过。真实 Claude Code Hook、OpenCode 睡眠唤醒/重启恢复仍未手工验收。
+**总体判断**：第二轮 P0-1 至 P0-4 与 P1-1 至 P1-5 均已有代码与自动化回归。核心 Rust / 前端构建门禁已通过；Hook 真实接收端的合成生命周期也完成 HTTP 验证。Claude Code 真实工具审批闭环、OpenCode 多会话审批和长时恢复仍未验收。
 
 仍有 **2 项 P0 级真机验收阻塞**，暂无待修复的 P1 代码问题：
-- **OpenCode 单 Agent 自用**：P0-3 代码与自动化已完成；睡眠唤醒/服务重启验收、20 次审批与 8 小时自用指标仍待完成；
-- **Claude Code 自用**：P0-4 的祖先链和完整进程表修复已通过自动化；仍需真实 Claude Code 验证单行去重及宿主 Focus，验收前不建议将 Mirai 作为唯一审批依据。
+- **OpenCode dogfood**：本机真实 SSE / 快照链路可用；待验收 20 次审批、多会话 Focus、睡眠唤醒/服务重启与 8 小时稳定性；
+- **Claude Code dogfood**：8 个 Mirai Hook 已安全安装且保留既有用户 Hook；已验证本机接收端响应合成 `SessionStart` / `SessionEnd`，真实 Claude Code 工具审批、拒绝、失败和宿主 Focus 仍待验收。
 
-评审基线：当前工作区（无 commit）。本轮已修改 Hook 安装/卸载、事件映射、OpenCode 探测及 Hook 进程关联代码；验证命令见“本轮验证记录”。
+本轮也补上了旧的、精确 Mirai Hook 命令路径含 `$` 等 shell 字符时的迁移/卸载回归：识别时只解析配置字符串，不执行旧命令；新安装仍拒绝不安全的当前 helper 路径。
+
+评审基线：`feature/core-dogfood`，以 `9ed170c` 的 Hook / OpenCode 重连修复为基础；本轮增加旧精确 Hook 路径迁移及手动 Focus 绑定回归，并完成本机 Hook 接收端合成事件验证。
 
 ---
 
@@ -141,13 +143,13 @@ MacBookPro18,1 / macOS 27.2.1，Debug App 内的上报程序，临时 HOME、本
 
 | 检查项 | 结果 | 说明 |
 |---|---|---|
-| `cargo test --offline --workspace --locked --manifest-path src-tauri/Cargo.toml` | ✅ 34 通过，0 失败 | `mirai_lib` 31 项 + `mirai-ping` 3 项；含 OpenCode 握手超时、同步/重连、Claude Hook 祖先链与 TTY 回归；隔离 HOME 并显式保留 Rust toolchain 路径 |
+| `cargo test --offline --workspace --locked --manifest-path src-tauri/Cargo.toml` | ✅ 48 通过，0 失败 | `mirai_lib` 43 项 + `mirai-ping` 4 项 + fail-open 集成测试 1 项；含 OpenCode 重启恢复、手动 Focus 绑定和旧的精确 Hook 路径迁移回归 |
 | `pnpm build` | ✅ 通过 | TypeScript 严格模式与 Vite 生产构建通过 |
 | `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check` | ✅ 通过 | 覆盖本轮 Rust 文件 |
-| `pnpm tauri build --debug --bundles app` | ✅ 通过 | 产出 `Mirai.app`，47.95 MiB；sidecar 由 build hook 准备 |
-| `GET /api/session/{id}` 实测 | ✅ 已验证 | 本机 `opencode v2.6.7` 返回 `{ data: { id, title, location: { directory }, time } }`；自动化用本地 HTTP fixture 验证请求和元数据回传 |
-| Claude Code 真实 Hook 闭环 | ⏳ 待测 | 需真实运行允许/拒绝、工具失败、SessionEnd，并确认单行去重与宿主 Focus；当前已有生命周期及父进程链自动化覆盖 |
-| 其余真机闭环验收 | ⏳ 待测 | 真实 OpenCode 3 会话并发、20 次审批、睡眠唤醒与 8 小时 CPU/内存采样 |
+| `pnpm tauri build --debug --bundles app` | ✅ 通过 | worktree 产出 `Mirai.app`，48.23 MiB；确认 bundled `mirai-ping` 存在 |
+| OpenCode 本机只读 smoke test | ✅ 部分通过 | 本机 `v2.6.7` 的 SSE 首事件为 `server.connected`；`live_probe` 汇总 4 个 OpenCode 会话（1 Running、3 Idle），另有 1 个 Codex 进程占位；待审批为 0。2 个 TUI 可识别为 Warp、另 1 个由 Herdr Core 启动且宿主未识别，因此自动 Focus 对 OpenCode 会话 fail-closed；手动绑定已有回归测试 |
+| Claude Code Hook 安装与本机接收端 | ✅ 基础验证通过 | Hash 校验后新增 8 个事件 Hook；保留 2 个既有用户 Hook；`settings.json` 仍是有效 JSON；最新备份权限 `0600`；合成 `SessionStart` / `SessionEnd` 均收到 HTTP 200。未触发真实 Claude 工具审批 |
+| OpenCode / Claude Code dogfood 完整验收 | ⏳ 待测 | 20 次真实审批、多会话关联、真实允许/拒绝/失败事件、服务重启/睡眠唤醒、8 小时 CPU/内存采样及 Focus 窗口结果；当前自动化和合成事件不替代这些验收 |
 
 ---
 

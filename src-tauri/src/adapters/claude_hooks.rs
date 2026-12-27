@@ -279,13 +279,16 @@ fn exact_mirai_event<'a>(sub: &'a Value, event: &str) -> Option<&'a str> {
     {
         return None;
     }
-    let cmd = sub.get("command").and_then(Value::as_str)?;
-    let prefix = cmd.strip_prefix('"')?;
+    let command = sub.get("command").and_then(Value::as_str)?;
+    let prefix = command.strip_prefix('"')?;
     let (path, suffix) = prefix.split_once('"')?;
-    if suffix != format!(" --agent claude_code --event {event}") {
+    if suffix != format!(" --agent claude_code --event {event}")
+        || !Path::new(path).is_absolute()
+        || path.rsplit(std::path::is_separator).next() != Some(ping_filename())
+    {
         return None;
     }
-    checked_helper_path(Path::new(path)).ok()
+    Some(path)
 }
 
 /// P1-2 & P1-4: Require non-empty expected_hash AND verified executable mirai-ping path!
@@ -670,7 +673,6 @@ mod tests {
         let settings = json!({"hooks":{"Stop":[{"matcher":"", "hooks":[
             mirai_hook("mirai-ping", "Stop"),
             mirai_hook("./tools/mirai-ping", "Stop"),
-            mirai_hook("/opt/$USER/mirai-ping", "Stop"),
             mirai_hook("/other/mirai-ping/", "Stop"),
             mirai_hook("/other/mirai-ping", "PreToolUse")
         ]}], "PreToolUse":[]}});
@@ -682,6 +684,40 @@ mod tests {
         uninstall_hooks_at(&path).unwrap();
         assert_eq!(fs::read_to_string(&path).unwrap(), raw);
         assert!(!dir.join(".mirai/backups").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn migrates_legacy_exact_helper_paths_with_shell_metacharacters() {
+        let dir = fixture("legacy-unsafe-helper-path");
+        let path = dir.join(".claude/settings.json");
+        let bin = make_dummy_executable(&dir);
+        let bin = bin.to_str().unwrap();
+        let legacy = mirai_hook("/opt/$USER/Mirai.app/Contents/MacOS/mirai-ping", "Stop");
+        let custom = json!({"type":"command", "command":"echo keep"});
+        let raw = json!({"hooks":{"Stop":[{"matcher":"", "hooks":[legacy, custom]}]}}).to_string();
+        fs::write(&path, &raw).unwrap();
+
+        let value: Value = serde_json::from_str(&raw).unwrap();
+        let (add, update) = migration_for_value(&value, bin);
+        assert!(!add.contains(&"Stop".to_string()));
+        assert!(update.contains(&"Stop".to_string()));
+
+        install_hooks_at(&path, bin, &simple_hash(&raw)).unwrap();
+        let installed: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let hooks: Vec<&Value> = installed["hooks"]["Stop"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["hooks"].as_array().unwrap())
+            .collect();
+        assert!(hooks.contains(&&custom));
+        assert!(hooks.contains(&&mirai_hook(bin, "Stop")));
+        assert!(!hooks.contains(&&legacy));
+
+        uninstall_hooks_at(&path).unwrap();
+        let after: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["hooks"]["Stop"][0]["hooks"], json!([custom]));
         fs::remove_dir_all(dir).unwrap();
     }
 
