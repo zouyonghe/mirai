@@ -22,7 +22,7 @@
 
 | 软件 | 当前代码状态 | 下一步要查证的本地信号 | 计划等级 |
 |---|---|---|---|
-| **[Herdr](https://github.com/herdrdev/herdr) / [Herdr Core](https://github.com/herdrdev/herdr-core)** | 识别终端宿主、Herdr.app 手动绑定候选；不把宿主计为 Agent。直接 GUI 祖先支持 L1，独立 Core 仅标记来源 | 未读取终端屏幕、调用远程机器或自动定位 pane；实际窗口切回待验收 | 宿主识别，非 Agent |
+| **[Herdr](https://github.com/herdrdev/herdr) / [Herdr Core](https://github.com/herdrdev/herdr-core)** | 识别 Herdr.app 宿主；Pi/其他 Agent 通过本地 Core `terminal.get` 读取已验证 foreground PID 对应的 terminal address/status；不把宿主计为 Agent | 只连接 `~/.local/state/herdr-core/default/default.sock`，拒绝远程/非本地 terminal ID、PID 不匹配、finished 和超时；不读取 screen/argv/cwd；精确 pane Focus 仍待验收 | 宿主 + Agent 终端事实（实验） |
 | **[Pi coding agent](https://github.com/earendil-works/pi)** | 进程发现 + [可选状态扩展](../integrations/pi/mirai.js)，仅发送 session ID、目录、PID、时间和事件名 | 已测离线启动/退出、合成运行/空闲；未验证真实模型回合，无审批推断 | P0 / P1 实验 |
 | **Kiro** | 识别 kiro-cli、kiro-cli-chat；Kiro.app 仅作为宿主 | 未验证 IDE 内 Agent 或 CLI 实际审批 | P0 实验 |
 | **GitHub Copilot CLI / Cursor Agent** | 识别 copilot、cursor-agent 及已知启动入口，不把 IDE 本身计为会话 | 目前仅进程样本测试，无真实对话验收 | P0 实验 |
@@ -58,6 +58,8 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --test pi_roundtrip -- 
 ## 推荐执行顺序
 
 ### 0. 核心版本收尾
+
+当前实现已完成 Herdr Core 的最小只读接入：每个 Pi Hook 仅携带可选的本地 Herdr terminal ID；后台按已注册 PID/启动时间查询 `terminal.get`，只合并 `live` 且 foreground PID 一致的结果。Herdr Core 的 `blocked` 仅展示为终端事实，不转换为 Mirai 审批。
 
 先完成 `docs/IMPLEMENTATION_REVIEW.md` 里现有 Claude Code / OpenCode 的真实闭环、Focus、审批样本和稳定性验收。新 Agent 不应掩盖原有能力未验证的事实。
 

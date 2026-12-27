@@ -11,6 +11,7 @@ const EXITED_TOMBSTONE_MAX: usize = 512;
 
 pub struct StateEngine {
     processes: HashMap<String, ProcessInstance>,
+    herdr: HashMap<String, HerdrTerminal>,
     exited_process_tombstones: VecDeque<String>,
     sessions: HashMap<String, LogicalSession>,
     window_bindings: HashMap<String, WindowBinding>,
@@ -49,6 +50,7 @@ impl StateEngine {
 
         Self {
             processes: HashMap::new(),
+            herdr: HashMap::new(),
             exited_process_tombstones: VecDeque::new(),
             sessions: HashMap::new(),
             window_bindings: HashMap::new(),
@@ -98,6 +100,15 @@ impl StateEngine {
     ) -> Vec<NotificationTrigger> {
         let mut notifications = Vec::new();
         match event {
+            NormalizedEvent::HerdrSnapshot(terminals) => {
+                self.herdr.clear();
+                for (pid, start, terminal) in terminals {
+                    let key = Self::process_key(pid, start);
+                    if self.processes.get(&key).is_some_and(|p| p.alive) {
+                        self.herdr.insert(key, terminal);
+                    }
+                }
+            }
             NormalizedEvent::ProcessHeartbeat {
                 agent_type,
                 role,
@@ -158,6 +169,7 @@ impl StateEngine {
             } => {
                 let pkey = Self::process_key(pid, started_at);
                 self.record_exited_tombstone(&pkey);
+                self.herdr.remove(&pkey);
 
                 if let Some(proc_inst) = self.processes.get_mut(&pkey) {
                     proc_inst.alive = false;
@@ -1059,6 +1071,12 @@ impl StateEngine {
 
             views.push(SessionView {
                 key: sess.session_key.clone(),
+                herdr: sess
+                    .process_key
+                    .as_ref()
+                    .filter(|_| sess.execution_status != ExecutionStatus::Exited)
+                    .and_then(|key| self.herdr.get(key))
+                    .cloned(),
                 agent_type: sess.agent_type,
                 agent_label: sess.agent_type.display_name().to_string(),
                 session_id: Some(sess.session_id.clone()),
@@ -1099,6 +1117,7 @@ impl StateEngine {
             views.push(SessionView {
                 key,
                 agent_type: proc_inst.agent_type,
+                herdr: self.herdr.get(&proc_inst.process_key).cloned(),
                 agent_label: proc_inst.agent_type.display_name().to_string(),
                 session_id: None,
                 title: None,

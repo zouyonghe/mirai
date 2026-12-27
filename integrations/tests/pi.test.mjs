@@ -8,6 +8,10 @@ import mirai from "../pi/mirai.js";
 
 test("Pi sends only lifecycle metadata and ignores intermediate agent_end", async (t) => {
   const previous = process.env.HOME;
+  const previousTerminal = process.env.HC_TERMINAL_ID;
+  const previousSocket = process.env.HC_TERMINAL_SOCKET;
+  delete process.env.HC_TERMINAL_ID;
+  delete process.env.HC_TERMINAL_SOCKET;
   const home = await mkdtemp(join(tmpdir(), "mirai-pi-"));
   process.env.HOME = home;
   const requests = [];
@@ -19,6 +23,10 @@ test("Pi sends only lifecycle metadata and ignores intermediate agent_end", asyn
   });
   t.after(async () => {
     server.close();
+    if (previousTerminal === undefined) delete process.env.HC_TERMINAL_ID;
+    else process.env.HC_TERMINAL_ID = previousTerminal;
+    if (previousSocket === undefined) delete process.env.HC_TERMINAL_SOCKET;
+    else process.env.HC_TERMINAL_SOCKET = previousSocket;
     if (previous === undefined) delete process.env.HOME;
     else process.env.HOME = previous;
     await rm(home, { recursive: true, force: true });
@@ -32,7 +40,9 @@ test("Pi sends only lifecycle metadata and ignores intermediate agent_end", asyn
   await emit("session_start"); // No runtime file must not interrupt Pi.
   await mkdir(join(home, ".mirai"));
   const events = ["session_start", "agent_start", "agent_settled", "session_shutdown"];
+  process.env.HC_TERMINAL_SOCKET = join(home, ".local/state/herdr-core/default/default.sock");
   for (const event of events) {
+    process.env.HC_TERMINAL_ID = event === "agent_start" ? "t7" : "remote/t7";
     await writeFile(join(home, ".mirai/runtime.json"), JSON.stringify({ port: server.address().port, token: event }));
     await emit(event);
   }
@@ -48,6 +58,7 @@ test("Pi sends only lifecycle metadata and ignores intermediate agent_end", asyn
     assert.deepEqual(body, {
       agent: "pi", event: events[index], ppid: process.pid, cwd: "/fixture",
       timestamp_ms: body.timestamp_ms, payload: { session_id: "test-session" },
+      ...(events[index] === "agent_start" ? { herdr_terminal: "t7" } : {}),
     });
   }
 });

@@ -614,16 +614,30 @@ pub fn run() {
             let settings_proc = settings.clone();
             let scan_probe = process_probe;
             tauri::async_runtime::spawn(async move {
+                let mut had_terminals = false;
                 loop {
                     let enabled = settings_proc.lock().map(|s| s.auto_watch).unwrap_or(true);
-                    if enabled {
-                        let events = scan_probe
+                    let (events, targets) = if enabled {
+                        scan_probe
                             .lock()
-                            .map(|mut probe| probe.scan())
-                            .unwrap_or_default();
-                        for ev in events {
-                            let _ = tx_proc.send(ev);
-                        }
+                            .map(|mut probe| (probe.scan(), probe.herdr_targets()))
+                            .unwrap_or_default()
+                    } else {
+                        Default::default()
+                    };
+                    for ev in events {
+                        let _ = tx_proc.send(ev);
+                    }
+                    // Never await socket I/O while holding the process lock or inside a hook.
+                    if had_terminals || !targets.is_empty() {
+                        let terminals = tokio::time::timeout(
+                            Duration::from_millis(500),
+                            probes::herdr::snapshot(targets),
+                        )
+                        .await
+                        .unwrap_or_default();
+                        had_terminals = !terminals.is_empty();
+                        let _ = tx_proc.send(NormalizedEvent::HerdrSnapshot(terminals));
                     }
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }

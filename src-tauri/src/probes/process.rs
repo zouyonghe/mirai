@@ -1,5 +1,5 @@
 use crate::engine::model::*;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,6 +8,7 @@ use sysinfo::{Pid, Process, ProcessRefreshKind, ProcessesToUpdate, System, Updat
 pub struct ProcessProbe {
     sys: System,
     known_alive: HashSet<(u32, u64)>,
+    herdr_targets: HashMap<(u32, u64), String>,
 }
 
 impl ProcessProbe {
@@ -15,6 +16,7 @@ impl ProcessProbe {
         Self {
             sys: System::new(),
             known_alive: HashSet::new(),
+            herdr_targets: HashMap::new(),
         }
     }
 
@@ -71,6 +73,8 @@ impl ProcessProbe {
             }
         }
 
+        self.herdr_targets
+            .retain(|key, _| current_alive.contains(key));
         self.known_alive = current_alive;
         events
     }
@@ -89,6 +93,19 @@ impl ProcessProbe {
         let started_at = proc.start_time().saturating_mul(1000);
         let wref = resolve_host_window(pid_u32, |pid| process_info(&self.sys, pid));
         Some((started_at, wref))
+    }
+
+    pub fn register_herdr(&mut self, pid: u32, start: u64, id: Option<&str>) {
+        if let Some(id) = id.filter(|id| super::herdr::valid_id(id)) {
+            self.herdr_targets.insert((pid, start), id.to_owned());
+        }
+    }
+
+    pub fn herdr_targets(&self) -> Vec<(u32, u64, String)> {
+        self.herdr_targets
+            .iter()
+            .map(|(&(pid, start), id)| (pid, start, id.clone()))
+            .collect()
     }
 
     /// Pi posts directly from the agent process. Never attach its session to an unrelated PID.

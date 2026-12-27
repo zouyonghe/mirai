@@ -16,8 +16,12 @@ export default function mirai(pi) {
         const file = join(homedir(), ".mirai", "runtime.json");
         const { port, token } = JSON.parse(await readFile(file, { encoding: "utf8", signal }));
         if (!Number.isInteger(port) || port < 1 || port > 65535 || !token) return;
+        const terminal = process.env.HC_TERMINAL_ID;
+        const localCore = join(homedir(), ".local/state/herdr-core/default/default.sock");
         const body = JSON.stringify({
           agent: "pi", event, ppid: process.pid, cwd: ctx.cwd,
+          herdr_terminal: process.env.HC_TERMINAL_SOCKET === localCore && /^t[a-z0-9]{1,16}$/.test(terminal)
+            ? terminal : undefined,
           timestamp_ms: Date.now(), payload: { session_id },
         });
         await new Promise((resolve, reject) => {

@@ -105,6 +105,48 @@ fn herdr_is_a_host_not_an_agent_and_manual_focus_works_on_process_rows() {
 }
 
 #[test]
+fn herdr_facts_never_create_sessions_or_approvals_and_expire_on_disconnect() {
+    let mut engine = StateEngine::new();
+    let heartbeat = |start| NormalizedEvent::ProcessHeartbeat {
+        agent_type: AgentType::Pi,
+        role: ProcessRole::StandaloneAgent,
+        pid: 90,
+        started_at: start,
+        cwd: None,
+        git_branch: None,
+        window_ref: WindowRef::default(),
+        seen_at: 10,
+    };
+    let update = || {
+        NormalizedEvent::HerdrSnapshot(vec![(
+            90,
+            1,
+            HerdrTerminal {
+                address: "t7".into(),
+                state: Some(HerdrState::Blocked),
+            },
+        )])
+    };
+    engine.apply(heartbeat(1));
+    assert!(engine.apply(update()).is_empty());
+    let snap = engine.snapshot(11);
+    assert_eq!(snap.sessions.len(), 1);
+    assert_eq!(snap.sessions[0].herdr.as_ref().unwrap().address, "t7");
+    assert_eq!(snap.sessions[0].execution_status, ExecutionStatus::Unknown);
+    assert_eq!(snap.pending_approval_requests, 0);
+    engine.apply(NormalizedEvent::HerdrSnapshot(vec![]));
+    assert!(engine.snapshot(12).sessions[0].herdr.is_none());
+    engine.apply(NormalizedEvent::ProcessExited {
+        pid: 90,
+        started_at: 1,
+        exited_at: 13,
+    });
+    engine.apply(heartbeat(14));
+    engine.apply(update());
+    assert!(engine.snapshot(15).sessions[0].herdr.is_none());
+}
+
+#[test]
 fn pi_shutdown_gc_restores_a_still_live_process_placeholder() {
     let mut engine = StateEngine::new();
     engine.apply(NormalizedEvent::ProcessHeartbeat {

@@ -51,6 +51,11 @@ export interface SessionFlags {
   hook_connected: boolean;
 }
 
+export interface HerdrTerminal {
+  address: string;
+  state?: "idle" | "working" | "blocked" | "done" | "error" | null;
+}
+
 export interface SessionView {
   key: string;
   agent_type: AgentType;
@@ -70,6 +75,7 @@ export interface SessionView {
   window_ref: WindowRef;
   last_state_at: number;
   is_placeholder: boolean;
+  herdr?: HerdrTerminal | null;
 }
 
 export interface AdapterStatus {

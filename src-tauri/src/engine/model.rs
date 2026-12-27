@@ -259,8 +259,26 @@ pub struct AdapterStatus {
     pub updated_at: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HerdrState {
+    Idle,
+    Working,
+    Blocked,
+    Done,
+    Error,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HerdrTerminal {
+    pub address: String,
+    pub state: Option<HerdrState>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionView {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub herdr: Option<HerdrTerminal>,
     pub key: String,
     pub agent_type: AgentType,
     pub agent_label: String,
@@ -344,6 +362,7 @@ pub struct SnapshotApprovalItem {
 
 #[derive(Debug, Clone)]
 pub enum NormalizedEvent {
+    HerdrSnapshot(Vec<(u32, u64, HerdrTerminal)>),
     ProcessHeartbeat {
         agent_type: AgentType,
         role: ProcessRole,

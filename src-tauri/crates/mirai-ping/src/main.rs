@@ -19,6 +19,8 @@ struct HookEnvelope {
     event: String,
     ppid: u32,
     ancestor_pids: Vec<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    herdr_terminal: Option<String>,
     cwd: Option<String>,
     timestamp_ms: u64,
     payload: serde_json::Value,
@@ -58,6 +60,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let home = dirs::home_dir().ok_or("no home dir")?;
     let runtime_path = home.join(".mirai").join("runtime.json");
+    let local_core = home.join(".local/state/herdr-core/default/default.sock");
     let runtime_str = fs::read_to_string(runtime_path)?;
     let runtime: RuntimeConfig = serde_json::from_str(&runtime_str)?;
 
@@ -89,6 +92,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         event,
         ppid,
         ancestor_pids,
+        herdr_terminal: env::var("HC_TERMINAL_ID").ok().filter(|id| {
+            env::var_os("HC_TERMINAL_SOCKET").as_deref() == Some(local_core.as_os_str())
+                && (2..=17).contains(&id.len())
+                && id.starts_with('t')
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }),
         cwd,
         timestamp_ms,
         payload: sanitized,

@@ -92,6 +92,7 @@ export const SessionRow: React.FC<SessionRowProps> = ({
           ? "Plugin"
           : "Proc";
   const detachedHost = session.window_ref.level === "NONE" && session.window_ref.app_name;
+  const herdrTag = session.herdr ? `Herdr ${session.herdr.address} · ${session.herdr.state || "unknown"}` : null;
 
   return (
     <div
@@ -165,7 +166,7 @@ export const SessionRow: React.FC<SessionRowProps> = ({
           {subtitle}
         </span>
         <span className="text-[10px] text-white/40 shrink-0 max-w-[65%] truncate tabular">
-          {session.agent_label} · {detachedHost && `${detachedHost} · `}{sourceTag} · {formatAge(nowMs, session.last_state_at, t.now)}
+          {session.agent_label} · {herdrTag ? `${herdrTag} · ` : ""}{detachedHost && `${detachedHost} · `}{sourceTag} · {formatAge(nowMs, session.last_state_at, t.now)}
         </span>
       </div>
     </div>

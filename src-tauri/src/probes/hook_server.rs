@@ -26,6 +26,8 @@ pub struct HookEnvelope {
     pub ppid: u32,
     #[serde(default)]
     pub ancestor_pids: Vec<u32>,
+    #[serde(default)]
+    pub herdr_terminal: Option<String>,
     pub cwd: Option<String>,
     pub timestamp_ms: u64,
     #[serde(default)]
@@ -94,7 +96,11 @@ async fn handle_hook(
     let (pid_opt, started_at_opt, window_ref_opt) = if let Ok(mut guard) = state.proc_lookup.lock()
     {
         let found = if agent_type == AgentType::ClaudeCode {
-            guard.lookup_hook_pid_info(&env.ancestor_pids)
+            let found = guard.lookup_hook_pid_info(&env.ancestor_pids);
+            if let Some((pid, start, _)) = &found {
+                guard.register_herdr(*pid, *start, env.herdr_terminal.as_deref());
+            }
+            found
         } else if env.ppid > 1 {
             guard
                 .lookup_pid_info(env.ppid)
@@ -304,11 +310,11 @@ fn handle_pi(state: &HookServerState, env: HookEnvelope, now: u64) -> StatusCode
         return StatusCode::BAD_REQUEST;
     };
     let process = if env.ppid > 1 {
-        state
-            .proc_lookup
-            .lock()
-            .ok()
-            .and_then(|mut probe| probe.lookup_pi(env.ppid))
+        state.proc_lookup.lock().ok().and_then(|mut probe| {
+            let found = probe.lookup_pi(env.ppid)?;
+            probe.register_herdr(found.0, found.1, env.herdr_terminal.as_deref());
+            Some(found)
+        })
     } else {
         None
     };
@@ -409,6 +415,7 @@ mod tests {
                 event: event.into(),
                 ppid: 1,
                 ancestor_pids: vec![],
+                herdr_terminal: None,
                 cwd: None,
                 timestamp_ms: i as u64 + 1,
                 payload: serde_json::json!({"session_id":"pi-session"}),
@@ -443,6 +450,7 @@ mod tests {
             event: "SessionEnd".into(),
             ppid: 1,
             ancestor_pids: vec![],
+            herdr_terminal: None,
             cwd: Some("/tmp/mirai".into()),
             timestamp_ms: 10,
             payload: serde_json::json!({
@@ -480,6 +488,7 @@ mod tests {
             event: "PostToolUseFailure".into(),
             ppid: 1,
             ancestor_pids: vec![],
+            herdr_terminal: None,
             cwd: Some("/tmp/mirai".into()),
             timestamp_ms: 10,
             payload: serde_json::json!({
