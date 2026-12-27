@@ -1,5 +1,22 @@
 # Mirai 0.1.0 实现评审
 
+## macOS Hook 延迟与会话绑定（基于 9ed170c）
+
+在 MacBookPro18,1 / macOS 27.2.1 上，原上报程序每次启动 `/bin/ps` 读取约 980 行进程信息，单测该命令 30 次耗时中位数 31.4 ms。现在用 `proc_pidinfo` 按父 PID 最多追溯 12 层，读取失败则保留已确认部分。接收端按 PID 查询共享进程快照，不再逐次复制全部进程的命令行。首个 Hook 早于首次扫描时，引擎按 Agent、PID 与启动时间补齐关联，避免重复占位和退出后审批残留。
+
+- **上报程序 → 简化回环接收端**：优化前后均对 Debug App 随包程序使用同一测试方法，各场景各 20 次，计时从创建进程到退出。优化前后正常上报 P95 为 **41.5 → 5.3 ms**，两轮均 20/20 次收到鉴权正确的事件，且父进程与祖父进程匹配。最终包的五种场景共 100/100 次静默退出；拒绝连接 P95 6.1 ms。服务端不响应及输入管道不关闭时 P95 分别为 128.3、124.9 ms；打包后首次启动（无 runtime.json）846.9 ms。**故障与冷启动耗时仍有超过 100 ms 的样本**。
+- **模拟 Claude → shell → 随包上报程序 → Mirai Hook 服务 → 状态引擎**：[独立集成测试](../src-tauri/tests/hook_roundtrip.rs) 使用临时 HOME，先发送 Hook、再扫描进程。20 轮审批请求和工具完成加 SessionEnd 共 41/41 个事件均匹配模拟进程，始终只有一个会话。计时从启动 shell 到子进程退出且接收端事件出队，不含引擎处理和系统通知。首个事件 24.1 ms，其后 40 个 P95 为 10.7 ms，最大 11.7 ms。**不代表真实 Claude Code 审批或窗口 Focus 已验收**。
+- **合并前复审**：如果 Claude 在首个 Hook 后、首次进程扫描前退出，旧逻辑既不报告退出，也不清理无心跳的审批。进程探测器现在记录 Hook 命中的进程实例，引擎按 PID 与启动时间清理会话。新增短生命周期进程和事件回放两项回归测试。
+- **验证**：Rust 默认测试 52 项通过，下列单独执行的集成测试通过；rustfmt、前端构建及 Debug App 打包（48.00 MiB）通过，Clippy 仍有既有警告。
+
+在仓库根目录复测：
+
+~~~sh
+pnpm tauri build --debug --bundles app
+MIRAI_PING_BIN="$PWD/src-tauri/target/debug/bundle/macos/Mirai.app/Contents/MacOS/mirai-ping" \
+  cargo test --locked --manifest-path src-tauri/Cargo.toml --test hook_roundtrip -- --ignored --nocapture
+~~~
+
 ## Hook 配置保全与 OpenCode 重连复审（基于 222ff89）
 
 **两轮审查后的结果**：Rust workspace 46/46 通过（主库 41、上报程序 4、进程集成测试 1），全 workspace rustfmt、前端生产构建和 Tauri Debug App 打包通过（48.20 MiB）。Clippy 完成，有既有警告。以下模拟测试不替代真实 Agent 审批、Focus、睡眠唤醒和 8 小时自用验收。
